@@ -899,7 +899,9 @@ def _checklist_pick(field: FormField, profile: Profile, standing: dict | None = 
     # up to their limit (80%) and remote: hybrid and remote yes, fully on site only with no limit
     if re.search(r"work (?:options?|arrangements?|models?|environments?|styles?|settings?)|workplace types?|"
                  r"open to (?:working )?(?:remote|hybrid|on ?site|in office)", q) and standing:
-        limit = int(standing.get("in_person_max_percent") or 100)
+        if standing.get("in_person_max_percent") in (None, ""):
+            return None  # never said: the person picks
+        limit = int(standing["in_person_max_percent"])
         if re.search(r"\bremote\b", opt) or re.search(r"\bhybrid\b|flexible", opt):
             return True
         if re.search(r"on ?site|in office|in person|office based", opt):

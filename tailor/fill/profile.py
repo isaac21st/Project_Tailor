@@ -18,6 +18,9 @@ MONTHS = {**{m: i for i, m in enumerate(_MONTH_NAMES, 1)}, **{m[:3]: i for i, m 
           "sept": 9}
 _M = r"(?P<{}>" + "|".join(sorted(MONTHS, key=len, reverse=True)) + r")\.?"
 _DASH = r"\s*[-–—]\s*"
+_DATE_TOKEN = re.compile(_M.format("m") + r"\s+(?P<y>\d{4})|\b(?P<nm>\d{1,2})\s*/\s*(?P<ny>\d{4}|\d{2})\b|"
+                         r"\b(?:spring|summer|fall|autumn|winter)\s+(?P<sy>\d{4})|(?<![\d/])(?P<yy>(?:19|20)\d{2})(?![\d/])|"
+                         r"\b(?P<pres>present|current|now|ongoing)\b", re.I)
 _DEGREES = ["Master of Business Administration", "Master of Science", "Master of Arts", "Bachelor of Science",
             "Bachelor of Arts", "Associate of Arts", "Associate of Science", "Doctor of Philosophy"]
 _ACRONYMS = {"IPO", "UX", "AI", "MAP", "I/DD", "HFH", "MI", "CA", "FL", "USA", "US", "LLC", "MBA", "MSI"}
@@ -154,21 +157,33 @@ def parse_dates(text: str) -> tuple[YearMonth | None, YearMonth | None, bool, bo
     """(start, end, current, expected) from resume date text such as 'June 2025 – September 2025',
     'May 2026 - Present', 'February 1 – 6, 2026' or 'Expected May 2027'."""
     t = text.strip()
-    if (m := re.search(r"Expected\s+" + _M.format("m") + r"\s+(?P<y>\d{4})", t, re.I)):
-        return None, _ym(m["m"], m["y"]), False, True
-    rng = re.search(_M.format("m1") + r"\s+(?P<y1>\d{4})" + _DASH + r"(?:(?P<pres>Present)|" + _M.format("m2") +
-                    r"\s+(?P<y2>\d{4}))", t, re.I)
-    if rng:
-        start = _ym(rng["m1"], rng["y1"])
-        if rng["pres"]:
-            return start, None, True, False
-        return start, _ym(rng["m2"], rng["y2"]), False, False
     if (m := re.search(_M.format("m") + r"\s+\d{1,2}" + _DASH + r"\d{1,2},\s*(?P<y>\d{4})", t, re.I)):
         ym = _ym(m["m"], m["y"])
         return ym, ym, False, False
-    if (m := re.search(_M.format("m") + r"\s+(?P<y>\d{4})", t, re.I)):
-        return None, _ym(m["m"], m["y"]), False, False
-    return None, None, False, False
+    # every date on the line, in order: "June 2023", "06/2023", "Summer 2023" and "2023" (a year alone, or a season, has
+    # no month: forms then leave the month to the person rather than guess one), and "Present" / "Current"
+    # (other people's resumes, 2026-11-22: a friend's numeric dates came out blank and Workday wanted them)
+    dates: list[YearMonth] = []
+    present = False
+    for m in _DATE_TOKEN.finditer(t):
+        if m["pres"]:
+            present = True
+            break
+        if m["m"]:
+            dates.append(_ym(m["m"], m["y"]))
+        elif m["nm"]:
+            year = int(m["ny"]) + (2000 if len(m["ny"]) == 2 else 0)
+            if 1 <= int(m["nm"]) <= 12:
+                dates.append(YearMonth(year=year, month=int(m["nm"])))
+        else:
+            dates.append(YearMonth(year=int(m["sy"] or m["yy"]), month=None))
+    if re.search(r"\b(?:expected|anticipated|exp\.)", t, re.I):
+        return None, (dates[-1] if dates else None), False, True
+    if present:
+        return (dates[0] if dates else None), None, True, False
+    if len(dates) >= 2:
+        return dates[0], dates[1], False, False
+    return None, (dates[0] if dates else None), False, False
 
 
 def _start_of(school: str, starts: dict[str, str] | None) -> YearMonth | None:

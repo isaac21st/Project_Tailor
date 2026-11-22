@@ -14,9 +14,9 @@ from ..resume.schema import ContactItem, Entry, Header, LabeledLine, Resume, Rol
 
 _MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
 _SEASON = r"(?:Winter|Spring|Summer|Fall|Autumn)\s+\d{4}"
-_WHEN = rf"(?:{_MONTH}\s+\d{{4}}|{_SEASON}|\d{{1,2}}/\d{{4}}|\d{{4}})"
-_DATES = re.compile(rf"(?:Expected\s+{_WHEN}|{_WHEN}\s*(?:-|–|—|to)\s*(?:{_WHEN}|Present|Current|Now)|"
-                    rf"{_MONTH}\s+\d{{1,2}}\s*(?:-|–|—)\s*\d{{1,2}},\s*\d{{4}}|{_MONTH}\s+\d{{4}}|{_SEASON})", re.I)
+_WHEN = rf"(?:{_MONTH}\s+\d{{4}}|{_SEASON}|\d{{1,2}}/\d{{4}}|\d{{1,2}}/\d{{2}}\b|\d{{4}})"
+_DATES = re.compile(rf"(?:(?:Expected|Anticipated)(?:\s+Graduation)?:?\s+{_WHEN}|{_WHEN}\s*(?:-|–|—|to)\s*(?:{_WHEN}|Present|Current|Now)|"
+                    rf"{_MONTH}\s+\d{{1,2}}\s*(?:-|–|—)\s*\d{{1,2}},\s*\d{{4}}|{_MONTH}\s+\d{{4}}|{_SEASON}|\b\d{{1,2}}/\d{{4}}\b)", re.I)
 _BULLET = re.compile(r"^\s*(?:[•·▪◦‣*●○■–-]|\d+\.)\s+")
 _PLACE = re.compile(r"(?:^|[,|·]\s*|\s{2,})((?:[A-Z][A-Za-z.'-]+(?: [A-Z][A-Za-z.'-]+)*,\s*[A-Z]{2}(?:,\s*USA?)?)|Remote|Hybrid)\s*$")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
@@ -24,7 +24,7 @@ _PHONE = re.compile(r"\+?\d?[\s.(-]*\d{3}[\s.)-]*\d{3}[\s.-]*\d{4}")
 _LINK = re.compile(r"(?:https?://)?(?:www\.)?[\w-]+\.(?:com|net|org|io|dev|me|co|ai|edu)(?:/[\w./~-]*)?", re.I)
 _DEGREE_OR_ROLE = re.compile(r"\b(?:bachelor|master|associate|doctor|ph\.?d|mba|b\.?a|b\.?s|m\.?s|manager|analyst|engineer|director|"
                              r"coordinator|lead|teacher|nurse|consultant|intern|assistant|specialist)\b", re.I)
-_HEADINGS = (("EDUCATION", r"education|academic"), ("PROFESSIONAL EXPERIENCE", r"(?:work|professional|employment|relevant)?\s*(?:experience|employment|history)"),
+_HEADINGS = (("EDUCATION", r"education|academic"), ("PROFESSIONAL EXPERIENCE", r"(?:work|professional|employment|relevant|internship)?\s*(?:experience|employment|history)|internships?"),
              ("PROJECT EXPERIENCE", r"(?:\w+\s+)?projects?(?:\s+experience)?|leadership|activities|volunteer\w*"),
              ("SKILLS", r"(?:technical\s+|core\s+)?skills?(?:\s*(?:&|and)\s*\w+)*|technologies|tools|interests|certifications?|awards?|languages"))
 
