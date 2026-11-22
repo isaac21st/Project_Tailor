@@ -1,0 +1,24 @@
+Priya Shah
+Austin, TX | priya.shah@example.com | (555) 010-2222 | linkedin.com/in/priyashah-example
+
+EDUCATION
+State College of Texas    Austin, TX
+Bachelor of Science in Public Health    05/2024
+
+WORK EXPERIENCE
+Lone Star Clinic    Austin, TX
+Operations Analyst    06/2024 – Present
+• Mapped patient intake steps and cut average wait time by 12 minutes
+• Built weekly staffing reports in Excel for three clinic sites
+
+City Health Department    Austin, TX
+Data Intern    Summer 2023
+• Cleaned vaccination records for 4,000 residents
+
+INTERNSHIPS
+Austin Food Bank    Austin, TX
+Volunteer Coordinator Intern    01/2023 - 05/2023
+• Scheduled 60 volunteers a week across two warehouses
+
+SKILLS
+Excel, SQL, Tableau, Spanish

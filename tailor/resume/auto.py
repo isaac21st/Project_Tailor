@@ -371,7 +371,10 @@ def _edu(r: Resume) -> Section | None:
 
 
 def _pro(r: Resume) -> Section | None:
-    return next((s for s in r.sections if s.heading.upper().startswith("PROFESSIONAL")), None)
+    # the person's work section, whatever they call it ("Work Experience", "Employment", "Professional Experience")
+    return next((s for s in r.sections if s.heading.upper().startswith("PROFESSIONAL")), None) or \
+        next((s for s in r.sections if re.search(r"EXPERIENCE|EMPLOYMENT|WORK|HISTORY|INTERNSHIP", s.heading.upper())
+              and "PROJECT" not in s.heading.upper() and s.entries), None)
 
 
 def _proj(r: Resume) -> Section | None:

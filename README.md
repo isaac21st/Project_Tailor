@@ -71,6 +71,17 @@ left for you.
 6. Load the extension and paste the token as in step 6 above; the token is in
    `%USERPROFILE%\project_tailor_data\server_token.txt` (a new computer makes its own).
 
+## Workday and other first-time questions
+
+- **Make your profile from your own resume** (`scripts/new_profile.py --resume your_resume.pdf`). Your preferences then
+  start empty; fill them on the Desk under **My info**. Without `--resume` you get the example person, for trying it out.
+- **Workday asks every company for its own account.** Sign in (or create the account) on that company's Workday page
+  yourself and choose **Apply Manually**; Tailor fills each step after that, including one entry per job with your dates
+  and role descriptions tailored to the posting. Tailor never signs in or creates accounts for you.
+- **Check your resume once** in `base_resume.json` after importing: dates like `06/2022 - Present`, `2020 - 2022` or
+  `Summer 2023` are read, but a two-column or heavily designed PDF may come out jumbled. A plain one-column resume works best.
+- A date with no month (a year or a season) is left for you to pick on the form: Tailor never makes up a month.
+
 ## Tests
 
 ```
