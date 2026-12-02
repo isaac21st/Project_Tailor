@@ -28,6 +28,7 @@ class Track(BaseModel):
     evidence: list[str] = Field(default_factory=list)  # entries that usually carry this kind of role, best first
     language: list[str] = Field(default_factory=list)
     positioning: str = ""
+    custom: bool = False  # made on the Desk (Roles you are pursuing); only these can be deleted there
 
 
 class Need(BaseModel):

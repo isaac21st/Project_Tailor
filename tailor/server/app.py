@@ -98,7 +98,7 @@ class CoverRequest(_FromPage):
     title: str = ""
     company: str = ""
     page_text: str = ""
-    instruction: str = Field(default="", max_length=2000)
+    instruction: str = Field(default="", max_length=4000)  # detailed instructions are welcome (2026-12-02)
     resume_id: str = Field(default="", pattern=r"^(?:[0-9a-f]{12})?$")  # the letter tells the tailored resume's story
     reuse: bool = False  # the fill's automatic letter: the one already written for this posting, if any
 
@@ -147,7 +147,7 @@ class TailorRequest(_FromPage):
     url: str = ""
     title: str = ""
     page_text: str = ""
-    instruction: str = Field(default="", max_length=2000)  # from the chat box: "lean on the AI/ML qualification"
+    instruction: str = Field(default="", max_length=4000)  # from the chat box: "lean on the AI/ML qualification"
 
 
 class TailorResponse(BaseModel):
@@ -781,7 +781,7 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
             out = tailored_dir / "pending.pdf"
             try:
                 result = tailor_resume(base_resume, req.page_text, title=req.title, settings=settings, out_pdf=out,
-                                       instruction=req.instruction, track_id=req.track)
+                                       instruction=req.instruction, track_id=req.track, plan_client=client)
             except Exception as e:  # a missing browser, a render problem: never block the fill
                 return TailorResponse(applied=False, summary=f"Not tailored: {type(e).__name__}")
             rep = result.report
@@ -846,6 +846,19 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
         path.write_text(json.dumps(over, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"skills: {'removed' if req.remove else 'confirmed'} {req.name.strip()!r}", flush=True)
         return {"confirmed_skills": have}
+
+    @app.get("/api/desk/resume-choices", dependencies=[Depends(require_token)])
+    def resume_choices() -> dict:
+        """What a role type can lead with: the person's projects and work entries, skills lines, and the themes."""
+        from ..resume.auto import _pro
+        from ..resume.instructions import THEMES, choices_of
+
+        if base_resume is None:
+            return {"projects": [], "work": [], "skills": [], "themes": THEMES}
+        projects, skills = choices_of(base_resume)
+        pro = _pro(base_resume)
+        return {"projects": projects, "work": [e.title for e in (pro.entries if pro else [])], "skills": skills,
+                "themes": THEMES}
 
     @app.get("/api/resume", dependencies=[Depends(require_token)])
     def resume(id: str = "") -> FileResponse:

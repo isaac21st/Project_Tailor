@@ -342,8 +342,8 @@
         </div>
         <div class="card" id="upcomingCard" style="display:none;margin-bottom:12px"><div class="card-head"><span class="card-lbl">Coming up</span>
           <span class="hint" style="margin:0">deadlines, follow-ups and interviews in the next 3 weeks</span></div><div class="card-body" id="upcomingBody"></div></div>
-        <details class="card" id="trackGoals" style="margin-bottom:12px"><summary class="card-head" style="cursor:pointer"><span class="card-lbl">Goals by role type</span>
-          <span class="hint" style="margin:0">defaults for every job of that type; a job's own goal wins</span></summary><div class="card-body" id="trackGoalsBody"></div></details>
+        <details class="card" id="trackGoals" style="margin-bottom:12px"><summary class="card-head" style="cursor:pointer"><span class="card-lbl">Roles you're pursuing</span>
+          <span class="hint" style="margin:0">each kind of role gets its own resume and cover letter instructions; a job's own goal wins</span></summary><div class="card-body" id="trackGoalsBody"></div></details>
         <div class="tbl-wrap">
           <table>
             <thead><tr><th>#</th><th>Role</th><th>Source</th><th>Deadline</th><th>Flags</th><th>Resume</th><th>Stage</th><th></th></tr></thead>
@@ -653,6 +653,7 @@ async function refresh(quiet) {
     const keep = new Set(postings.filter((p) => p._working).map((p) => p.id));
     postings = await getJSON("/api/desk/postings");
     try { [tracks, upcoming] = await Promise.all([getJSON("/api/desk/tracks"), getJSON("/api/desk/upcoming")]); } catch (_) {}
+    if (!choices) { try { choices = await getJSON("/api/desk/resume-choices"); } catch (_) {} }
     postings.forEach((p) => { if (keep.has(p.id)) p._working = true; });
     render();
     if (!quiet) log(`Loaded ${postings.length} posting${postings.length === 1 ? "" : "s"}`, "info");
@@ -935,14 +936,63 @@ function renderPlans() {
       text: (u.overdue ? "overdue " : "") + fmtDate(u.date) }),
     el("span", { text: `${KIND_ICON[u.kind] || ""} ${u.kind}` , style: "width:100px;color:var(--txt2)" }),
     el("span", {}, el("b", { text: u.company || "—" }), " · " + u.title + (u.note ? " · " + u.note : "")))));
-  $("trackGoalsBody").replaceChildren(...tracks.map((t) => {
-    const r = el("textarea", { rows: 2, maxlength: "1000", placeholder: "Resume goal, e.g. lead with the Lakeside operations work" }); r.value = t.resume_goal || "";
-    const c = el("textarea", { rows: 2, maxlength: "1000", placeholder: "Cover letter goal, e.g. why consulting in healthcare" }); c.value = t.cover_goal || "";
-    return el("div", { style: "margin-bottom:12px" }, el("label", { text: `${t.name.toUpperCase()} · ${t.jobs} job${t.jobs === 1 ? "" : "s"}` }), r, c,
-      el("button", { class: "btn-sec", onclick: async () => {
-        try { Object.assign(t, await getJSON(`/api/desk/tracks/${t.id}/goals`, { method: "PUT", body: JSON.stringify({ resume_goal: r.value, cover_goal: c.value }) })); toast("Saved: jobs of this type follow these goals unless they have their own"); refresh(true); }
-        catch (e) { toast(e.message, "error"); } } }, "Save goals"));
-  }));
+  $("trackGoalsBody").replaceChildren(roleForm(null), ...tracks.map((t) => roleForm(t)));
+}
+
+// ── Roles you're pursuing (2026-12-02): make your own role types, each with detailed instructions ──
+let choices = null;
+const RESUME_HINT = "How to tailor your resume for this kind of role, in as much detail as you like. For example:\n" +
+  "- Lead with my product and user research projects\n- Put the Data & Tools skills line first\n" +
+  "- Leave the teaching project off\n- Weigh data analysis and stakeholder work more\n" +
+  "Tailor follows what it can with your own resume's words and tells you what it could not do.";
+const COVER_HINT = "How to write cover letters for this kind of role. For example:\n" +
+  "- Open with why this product matters to me\n- Tell the story of the project where I led user interviews\n" +
+  "- Keep it under 300 words and end with a question about the team's roadmap";
+function chips(all, picked, label) {
+  const box = el("div", { style: "display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px" });
+  const set = new Set(picked || []);
+  for (const [value, text] of all) {
+    const b = el("button", { type: "button", class: "btn-sec", style: "padding:3px 9px;font-size:12px;" + (set.has(value) ? "background:var(--accent);color:#fff" : ""), title: label, text,
+      onclick: () => { set.has(value) ? set.delete(value) : set.add(value); b.style.background = set.has(value) ? "var(--accent)" : ""; b.style.color = set.has(value) ? "#fff" : ""; } });
+    box.append(b);
+  }
+  box.values = () => all.map(([v]) => v).filter((v) => set.has(v));
+  return box;
+}
+function roleForm(t) {
+  const isNew = !t;
+  t = t || { name: "", keywords: [], lead_with: [], emphasize: [], resume_goal: "", cover_goal: "", jobs: 0, custom: true };
+  const name = el("input", { type: "text", maxlength: "80", placeholder: "Role type name, e.g. Product manager", value: t.name });
+  const kw = el("input", { type: "text", placeholder: "Job title words that mark it, comma separated: product manager, APM, product owner", value: (t.keywords || []).join(", ") });
+  const entries = choices ? [...choices.projects, ...choices.work].map((x) => [x, x]) : [];
+  const lead = chips(entries, t.lead_with, "Lead with this when it fits the posting");
+  const themes = chips(choices ? Object.entries(choices.themes).map(([k, d]) => [k, k.replace("_", " ")]) : [], t.emphasize, "Weigh this theme more");
+  const r = el("textarea", { rows: 6, maxlength: "4000", placeholder: RESUME_HINT }); r.value = t.resume_goal || "";
+  const c = el("textarea", { rows: 5, maxlength: "4000", placeholder: COVER_HINT }); c.value = t.cover_goal || "";
+  const body = () => ({ name: name.value, keywords: kw.value.split(",").map((x) => x.trim()).filter(Boolean),
+    lead_with: lead.values(), emphasize: themes.values(), resume_goal: r.value, cover_goal: c.value });
+  const save = async () => {
+    try {
+      if (isNew) await getJSON("/api/desk/tracks", { method: "POST", body: JSON.stringify(body()) });
+      else await getJSON(`/api/desk/tracks/${t.id}`, { method: "PATCH", body: JSON.stringify(body()) });
+      toast(isNew ? "Role type added. Jobs whose titles match it, or that you set to it, follow its instructions." : "Saved. Tailor a job of this type again to see the change.", "success");
+      refresh(true);
+    } catch (e) { toast(e.message, "error"); }
+  };
+  const del = async () => {
+    if (!confirm(`Delete the role type "${t.name}"? Its jobs go back to the type their posting reads as.`)) return;
+    try { await getJSON(`/api/desk/tracks/${t.id}`, { method: "DELETE" }); toast("Role type deleted"); refresh(true); }
+    catch (e) { toast(e.message, "error"); }
+  };
+  const parts = [el("label", { text: "Name" }), name, el("label", { text: "Title words" }), kw];
+  if (entries.length) parts.push(el("label", { text: "Lead with (when it fits the posting)" }), lead);
+  if (choices) parts.push(el("label", { text: "Themes to weigh more" }), themes);
+  parts.push(el("label", { text: "Resume instructions" }), r, el("label", { text: "Cover letter instructions" }), c,
+    el("div", { style: "display:flex;gap:8px;margin-top:6px" }, el("button", { class: "btn-sec", style: "border-color:var(--accent);color:var(--accent)", onclick: save }, isNew ? "Add role type" : "Save"),
+      !isNew && t.custom ? el("button", { class: "btn-sec", onclick: del }, "Delete") : ""));
+  return el("details", { style: "margin-bottom:10px;border:1px solid var(--border);border-radius:8px;padding:8px 12px", open: isNew && !tracks.length },
+    el("summary", { style: "cursor:pointer;font-weight:600", text: isNew ? "+ Add a role type" : `${t.name} · ${t.jobs} job${t.jobs === 1 ? "" : "s"}${t.resume_goal || t.cover_goal ? " · has instructions" : ""}` }),
+    ...parts);
 }
 
 function planCard(p) {
@@ -951,8 +1001,8 @@ function planCard(p) {
     ...tracks.map((t) => el("option", { value: t.id, selected: !rt.auto && t.id === rt.id, text: t.name })));
   const goals = p.goals || {};
   const from = (k) => goals[k + "_from"] === "role type" ? ` (now: the role type's goal: "${goals[k]}")` : "";
-  const rg = el("textarea", { rows: 2, maxlength: "1000", placeholder: "Resume goal for this job, e.g. lead with the Acme revenue work" + from("resume") }); rg.value = p.resume_goal || "";
-  const cg = el("textarea", { rows: 2, maxlength: "1000", placeholder: "Cover letter goal, e.g. mention the referral from Jane" + from("cover") }); cg.value = p.cover_goal || "";
+  const rg = el("textarea", { rows: 3, maxlength: "4000", placeholder: "Resume instructions for this job, e.g. lead with my data project; put SQL first" + from("resume") }); rg.value = p.resume_goal || "";
+  const cg = el("textarea", { rows: 3, maxlength: "4000", placeholder: "Cover letter instructions, e.g. mention the referral from Jane" + from("cover") }); cg.value = p.cover_goal || "";
   const dates = p.dates || {};
   const dl = el("input", { type: "date", value: (dates.deadline || p.deadline || "") });
   const fu = el("input", { type: "date", value: dates.follow_up || "" });

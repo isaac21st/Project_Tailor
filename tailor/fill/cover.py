@@ -240,7 +240,8 @@ def school_sentence(profile: Profile) -> str:
     return f"I'm finishing {' and '.join(names)} at {place}."
 
 
-def pick_stories(profile: Profile, page_text: str, title: str, prefer: tuple[str, ...] = (), n: int = 2) -> list:
+def pick_stories(profile: Profile, page_text: str, title: str, prefer: tuple[str, ...] = (), n: int = 2,
+                 instruction: str = "") -> list:
     """The experiences closest to this posting, one per place: chosen here, because left to itself the model skipped the
     hospital project on a healthcare role. Stories the person's target for this kind of role names count for more."""
     from ..jobs import clean_job_text
@@ -255,7 +256,15 @@ def pick_stories(profile: Profile, page_text: str, title: str, prefer: tuple[str
         score = _relevance(vec, " ".join([x.title, *x.bullets])) * lift
         if x.employer not in best or score > best[x.employer][0]:
             best[x.employer] = (score, x)
-    return [x for _, x in sorted(best.values(), key=lambda kv: -kv[0])[:n]]
+    ranked = [x for _, x in sorted(best.values(), key=lambda kv: -kv[0])]
+    if instruction.strip():
+        # a story the person's instructions name is told; one they say to leave out is not (2026-12-02: "tell the story
+        # of the food pantry app" lost to the posting's ranking)
+        from ..resume.instructions import by_rules
+
+        asked = by_rules(instruction, list(best), [])
+        ranked = [best[e][1] for e in asked.lead] + [x for x in ranked if x.employer not in asked.lead and x.employer not in asked.skip]
+    return ranked[:n]
 
 
 def write_cover_letter(client: LLMClient, profile: Profile, company: str, title: str, page_text: str,
@@ -280,10 +289,13 @@ def write_cover_letter(client: LLMClient, profile: Profile, company: str, title:
                  f"like to work in; not where I live). ")
     school = school_sentence(profile)
     say_school = f"Use this sentence, word for word, in the first paragraph: \"{school}\" " if school else ""
-    note = f"{GUIDE} {name}{use}{must}{say_school}MY NOTE: {instruction or '(none)'}".strip()
+    # the person's instructions (a short note or a detailed list, 2026-12-02): followed point by point, within the truth
+    my = (f"MY INSTRUCTIONS (follow each one, unless it would need a fact I have not given): {instruction}"
+          if instruction and ("\n" in instruction or len(instruction) > 160) else f"MY NOTE: {instruction or '(none)'}")
+    note = f"{GUIDE} {name}{use}{must}{say_school}{my}".strip()
     excerpt = job_excerpt(page_text)
     # the model sees only the two stories: what it is not shown it cannot attach to the wrong job
-    stories = pick_stories(profile, page_text, title, prefer) or profile.experience
+    stories = pick_stories(profile, page_text, title, prefer, instruction=instruction) or profile.experience
     told = profile.model_copy(update={"experience": stories, "skills": []})
     facts = told.facts_text() + "\n" + instruction
     allowed = f"{facts}\n{excerpt}\n{question}"
