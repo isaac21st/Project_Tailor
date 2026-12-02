@@ -129,11 +129,33 @@ def register_search(app: FastAPI, settings: Settings, auth: list, desk_store, ru
         threading.Thread(target=work, daemon=True).start()
         return True
 
+    def full_posting_text(url: str) -> str:
+        from .desk import blocked_page, fetch_posting, greenhouse_meta, workable_meta
+
+        got = (greenhouse_meta(url) or workable_meta(url)).get("text", "")
+        if len(got) >= 1500:
+            return got
+        try:
+            page = fetch_posting(url, settings)
+        except Exception as e:
+            print(f"search: could not read {url[:80]} ({type(e).__name__})", flush=True)
+            return ""
+        text = page.get("text", "")
+        return "" if blocked_page(text, page.get("title", "")) or len(text) < 1500 else text
+
     def save_result(rid: str, tailor: bool = True, instruction: str = "") -> dict:
         rec = store.load()["results"].get(rid)
         if not rec:
             raise HTTPException(status_code=404, detail="no such result")
-        text = f"{rec['title']}\n{rec['location']}\n\n{rec.get('text', '')}"
+        body = rec.get("text", "")
+        # a list's line ("New grad role at ID.me.") or a careers site's search card (Google: a title and one line)
+        # (a job board's feed already gives the whole posting, however short)
+        stub = len(body.strip()) < 1500 and rec.get("source") not in ("greenhouse", "lever", "ashby", "workday", "workable", "jazzhr")
+        if stub:
+            # a role from a list that names it only ("New grad role at ID.me.", 2026-11-23): the posting itself, from
+            # its board's API or its page, so the Desk can score and tailor it
+            body = full_posting_text(rec["url"]) or body
+        text = f"{rec['title']}\n{rec['location']}\n\n{body}"
         posting = add_posting_record(desk_store, text, url=rec["url"], title=rec["title"],
                                      company=company_name(rec), source="link")
         _mark(rid, desk_id=posting["id"])
@@ -224,7 +246,7 @@ def register_search(app: FastAPI, settings: Settings, auth: list, desk_store, ru
         p = store.prefs()
         for item in body.add[:50]:
             kind, name = item.get("kind"), str(item.get("name", "")).strip()
-            if kind in ("greenhouse", "lever", "ashby", "workday") and name and name not in p.companies[kind]:
+            if kind in ("greenhouse", "lever", "ashby", "workday", "workable", "jazzhr") and name and name not in p.companies[kind]:
                 p.companies[kind].append(name)
         p = p.validated()
         p.save(store.prefs_path)

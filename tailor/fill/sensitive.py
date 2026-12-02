@@ -12,7 +12,7 @@ from .forms import FormField
 
 _PATTERNS: dict[str, list[str]] = {
     "work_authorization": [
-        r"authori[sz]ed to work", r"legally (?:authori[sz]ed|eligible|permitted)", r"work authori[sz]ation",
+        r"authori[sz]ed to work", r"legally (?:authori[sz]ed|eligible|permitted)", r"legally (?:allowed|able) to work", r"permitted to work", r"work authori[sz]ation",
         r"right to work", r"eligible to work", r"employment eligibility", r"work eligibility", r"work permit", r"citizen",
     ],
     "sponsorship": [r"sponsor", r"\bvisa\b", r"\bh-?1b\b", r"immigration"],

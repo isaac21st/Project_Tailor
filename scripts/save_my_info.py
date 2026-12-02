@@ -27,7 +27,8 @@ def main() -> int:
     p = profile_from_resume(resume, overrides=overrides.get("name_overrides"), extras=overrides.get("extras"),
                             education_starts=overrides.get("education_starts"),
                             education_order=overrides.get("education_order"),
-                            fields_of_study=overrides.get("fields_of_study"))
+                            fields_of_study=overrides.get("fields_of_study"),
+                                  form_only_jobs=overrides.get("form_only_jobs"))
     out = {
         "note": "Copy of what Project Tailor fills into applications. The live data is ~/project_tailor_data/profile.",
         "my_info": overrides.get("extras", {}),

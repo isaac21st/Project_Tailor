@@ -323,7 +323,8 @@ def main() -> int:
         extra = json.loads((settings.profile_dir / "profile_overrides.json").read_text(encoding="utf-8"))
         profile = profile_from_resume(resume, overrides=extra.get("name_overrides"), extras=extra.get("extras"),
                                       education_starts=extra.get("education_starts"), education_order=extra.get("education_order"),
-                                      fields_of_study=extra.get("fields_of_study"))
+                                      fields_of_study=extra.get("fields_of_study"),
+                                  form_only_jobs=extra.get("form_only_jobs"))
         pdf = settings.output_dir / "current_resume.pdf"
         render_resume(resume, pdf, settings)
         app = create_app(settings, StubClient("Fine."), profile, TOKEN, pdf, base_resume=resume)

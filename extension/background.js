@@ -140,6 +140,25 @@ async function recordLoaded(why) {
   }
 }
 chrome.runtime.onInstalled.addListener((d) => recordLoaded(d.reason));
+// Sites the person added from the toolbar (and "Run on every careers site") are loaded by scripts registered at run
+// time, and an update of the extension drops those registrations while keeping the permissions (Lenovo, 2026-11-24:
+// the panel was gone after an update). Every granted site gets its registration back.
+async function restoreAddedSites() {
+  const granted = (await chrome.permissions.getAll().catch(() => ({ origins: [] }))).origins || [];
+  const builtIn = new Set(chrome.runtime.getManifest().content_scripts.flatMap((c) => c.matches));
+  for (const pattern of granted) {
+    if (builtIn.has(pattern) || !/^https:\/\/(?:\*|[a-z0-9.-]+)\/\*$/i.test(pattern)) continue;
+    const id = pattern === "https://*/*" ? "everywhere" : "site-" + pattern.replace(/[^a-z0-9]+/gi, "-");
+    const have = await chrome.scripting.getRegisteredContentScripts({ ids: [id] }).catch(() => []);
+    if (!have.length) {
+      await chrome.scripting.registerContentScripts([{ id, matches: [pattern], js: ["content.js"], css: ["panel.css"],
+        allFrames: true, runAt: "document_idle", persistAcrossSessions: true }]).catch(() => {});
+    }
+  }
+}
+chrome.runtime.onInstalled.addListener(() => { restoreAddedSites(); });
+chrome.runtime.onStartup.addListener(() => { restoreAddedSites(); });
+restoreAddedSites();  // also whenever this worker starts (turned off and on again in chrome://extensions)
 // The person (2026-10-13): "get project tailor to apply automatically for me". Fill on open and going to the next
 // step were found switched off: this update turns both on once; the panel's boxes still turn them off.
 chrome.runtime.onInstalled.addListener(async () => {
@@ -398,3 +417,4 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   })();
   return true;  // keep the channel open for the async response
 });
+

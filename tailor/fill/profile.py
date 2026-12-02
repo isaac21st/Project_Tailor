@@ -68,6 +68,7 @@ class Profile(BaseModel):
     state: str | None = None
     country: str | None = None
     address: str | None = None
+    address2: str | None = None  # apartment, suite or unit ("Apt 424D"), My info
     postal_code: str | None = None
     # entered once on the Desk's My info tab (profile_overrides.json "extras"); never guessed
     preferred_name: str | None = None
@@ -220,7 +221,8 @@ def _split_top_level(text: str) -> list[str]:
 def profile_from_resume(resume: Resume, overrides: dict[str, str] | None = None,
                         extras: dict | None = None, education_starts: dict[str, str] | None = None,
                         education_order: list[str] | None = None,
-                        fields_of_study: dict[str, str] | None = None) -> Profile:
+                        fields_of_study: dict[str, str] | None = None,
+                        form_only_jobs: list[dict] | None = None) -> Profile:
     """Build a Profile. `extras` may carry values the resume lacks (city, state, address...), from the owner;
     `education_starts` maps a resume school to its start month ("2024-08"), which resumes do not show.
     `education_order` lists words of school names in the order forms should list them (the person's choice: their
@@ -259,6 +261,22 @@ def profile_from_resume(resume: Resume, overrides: dict[str, str] | None = None,
             for line in sec.lines:
                 if line.label.lower() != "awards":
                     skills += [plain(s) for s in _split_top_level(line.text)]
+
+    # Jobs that do not fit on the one-page resume but belong in an application's work history (2026-11-30, the person:
+    # "my prev work experience that i didnt include due to lack of spacing"): profile_overrides.json "form_only_jobs",
+    # [{"employer", "title", "location", "dates", "bullets"}]. Never on the resume; on forms in date order with the rest.
+    for j in form_only_jobs or []:
+        if not j.get("employer") or not j.get("title"):
+            continue
+        start, end, current, _ = parse_dates(j.get("dates", ""))
+        if any(x.employer.lower() == j["employer"].lower() and x.title.lower() == j["title"].lower() for x in experience):
+            continue  # already on this resume
+        job = Experience(employer=j["employer"], title=j["title"], location=j.get("location", ""), start=start, end=end,
+                         current=current, kind="job", bullets=[plain(b) for b in j.get("bullets", [])])
+        key = lambda e: (e.start.year, e.start.month or 0) if e.start else (0, 0)  # noqa: E731
+        at = next((i for i, e in enumerate(experience) if e.kind == "job" and e.start and job.start and key(e) < key(job)),
+                  len(experience))
+        experience.insert(at, job)
 
     for e in education:  # {"State University": "History"}: words of the school name -> the field forms get
         e.form_field = next((v for k, v in (fields_of_study or {}).items() if k.lower() in e.school.lower()), "")

@@ -50,7 +50,11 @@ _ROBOT = re.compile(r"\bhon(?:ed|ing)\b|\bsharpen(?:ed|ing)\b|\bthis (?:experien
                     r"\bspeaks? to\b|\binsights?\b|\bdata-driven\b|\bdrive (?:growth|outcomes)\b|\bimprove outcomes\b|\bstrategic thinking\b", re.I)
 # More than a story can show (2026-11-10, the first plain-language letters: "they're using it now", "the last few years")
 _EMBELLISH = re.compile(r"\bstill (?:use|using)\b|\busing it (?:now|today)\b|\bto this day\b|\b(?:last|past) (?:few|several|\d+) years\b|"
-                        r"\byears? of\b|\btop (?:third|half|quarter)\b|\bdecisions faster\b|\breal results\b|\bexactly the kind\b", re.I)
+                        r"\byears? of\b|\btop (?:third|half|quarter)\b|\bdecisions faster\b|\breal results\b|\bexactly the kind\b|"
+                        # time spent and results no bullet states ("I spent weeks...", "made the whole process faster",
+                        # 2026-11-22 BGBx letter)
+                        r"\bspent (?:weeks|months|days|hours|years)\b|\bmade (?:the (?:whole )?process|it|things|everything|work) "
+                        r"(?:much )?(?:faster|easier|smoother|quicker|more \w+)\b|\bwhole process\b|\bexactly what I did\b", re.I)
 _NAME_OPENING = re.compile(r"^(?:I am|I['’]m|My name is)\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\s*,")
 _GENERIC = re.compile(r"to whom it may concern|outstanding candidate|perfect fit|i am writing to (?:express|apply)|"
                       r"passionate about|dream (?:job|company)|aligns? (?:well )?with|resonates?|your company", re.I)

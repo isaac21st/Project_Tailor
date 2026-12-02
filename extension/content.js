@@ -204,6 +204,18 @@
       }
       return { section: wdId[1] === "education" ? "education" : "experience", index: Math.max(0, seen.indexOf(wdId[2])) };
     }
+    // Avature (Lenovo, 2026-11-24): every box of one entry is "<group>-<field>-<entry>" ("155-2-8": work, field 2,
+    // entry 8); the group holds a Company box (work) or a University box (education); entries count in page order
+    const av = (el.id || "").match(/^(\d+)-(\d+)-(\d+)$/);
+    if (av) {
+      const same = [...document.querySelectorAll(`[id^='${av[1]}-']`)].filter((x) => /^\d+-\d+-\d+$/.test(x.id));
+      const labels = same.map((x) => clean(labelOf(x)).replace(/[:?*]+$/, "").trim());
+      const section = labels.some((t) => EDU_ANCHOR.test(t)) ? "education" : labels.some((t) => WORK_ANCHOR.test(t)) ? "experience" : "";
+      if (section) {
+        const entries = [...new Set(same.map((x) => x.id.split("-")[2]))];
+        return { section, index: Math.max(0, entries.indexOf(av[3])) };
+      }
+    }
     const nm = el.getAttribute("name") || el.id || "";
     // Greenhouse's newer boards: "school--0", "degree--0", "end-month--0" / "company-name--0", "title--0"
     const gh = (el.id || "").match(/^([a-z-]+?)--(\d+)$/);
@@ -256,12 +268,16 @@
     return anchors;
   }
   const PERSONAL = "input[type=email], input[type=tel], input[type=file], textarea, input[type=radio]";
+  // a job's own "Role description" / "Responsibilities" box is part of its entry (Adobe, 2026-11-24: it stopped the
+  // entry at the description, so the Job title box belonged to no job); any other written answer is the person's
+  const ENTRY_TEXT = /descri|responsib|summary|duties|accomplish|achievement/i;
+  const hasPersonal = (node) => [...node.querySelectorAll(PERSONAL)].some((x) => x.tagName !== "TEXTAREA" || !ENTRY_TEXT.test(labelOf(x)));
   function universalEntry(el) {
     const a = anchorList();
     let found = null;
     for (let node = el.parentElement, i = 0; node && i < 10 && node !== document.body; node = node.parentElement, i++) {
       const edu = a.education.filter((x) => node.contains(x)), work = a.experience.filter((x) => node.contains(x));
-      if (edu.length + work.length > 1 || node.querySelector(PERSONAL) || node.querySelectorAll("input, select").length > 14) break;
+      if (edu.length + work.length > 1 || hasPersonal(node) || node.querySelectorAll("input, select").length > 14) break;
       if (edu.length === 1) found = { section: "education", index: a.education.indexOf(edu[0]) };
       else if (work.length === 1) found = { section: "experience", index: a.experience.indexOf(work[0]) };
     }
@@ -448,9 +464,36 @@
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);  // works with React-style controlled inputs
   }
 
+  // A masked date box ("MM/YYYY", Workable 2026-11-23): a value set by script is dropped; it takes the digits only when
+  // they arrive one key at a time, the way a person types them
+  const DATE_MASK = /^\s*(?:mm|m)\s*[\/\-.]\s*(?:yyyy|yy)\s*$/i;
+  async function typeMasked(el, value) {
+    const digits = String(value).replace(/\D/g, "");
+    el.focus();  // focus is enough: Workable's box took the keys without a click (2026-11-23)
+    if (el.select) el.select();
+    if (el.value) document.execCommand("delete");
+    for (const ch of digits) {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: ch, code: "Digit" + ch, bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent("keypress", { key: ch, charCode: ch.charCodeAt(0), bubbles: true }));
+      document.execCommand("insertText", false, ch);
+      el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, code: "Digit" + ch, bubbles: true }));
+      await sleep(40);
+    }
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));  // close its calendar
+    if (el.value === digits && value !== digits) {  // a plain box that adds no "/" itself: the whole date as written
+      setNative(el, value);
+      fire(el, ["input", "change", "blur"]);
+      return el.value === value;
+    }
+    return el.value.replace(/\D/g, "") === digits;
+  }
+
   function fillText(el, value) {
     assertSafe(el);
     if (el.tagName === "SELECT" || ["radio", "checkbox", "file"].includes((el.type || "").toLowerCase())) throw new Error("not a text field");
+    if (el.tagName === "INPUT" && DATE_MASK.test(el.placeholder || "") && /\d/.test(value)) {
+      return typeMasked(el, value).then((ok) => { if (!ok) { setNative(el, value); fire(el, ["input", "change", "blur"]); } });
+    }
     if (el.getAttribute("role") === "spinbutton" && /dateSection/i.test(el.getAttribute("data-automation-id") || el.id)) {
       // Workday's MM/YYYY date: the value only takes when it arrives as typing (Adobe, 2026-10-03). Months as "05".
       const text = /dateSectionMonth|dateSectionDay/i.test(el.getAttribute("data-automation-id") || el.id) && /^\d$/.test(value) ? "0" + value : value;
@@ -778,6 +821,58 @@
     return tagsOf(input).length > n;
   }
 
+  // ---------- long lists that draw only what is on screen ----------
+  // (2026-11-30, the person: "the scroll down items, it should be able to scroll down until it finds the item that
+  // matches my info"). Many lists draw only the first screenful of options and add the rest as the list scrolls
+  // (virtual lists), or load more at the bottom. The list's own scroll box is scrolled, top to bottom, reading every
+  // option on the way, until one matches. Scrolling presses nothing.
+  function scrollerOf(options) {
+    let n = options[0] && options[0].parentElement;
+    for (let i = 0; i < 10 && n && n !== document.body; i++, n = n.parentElement) {
+      const oy = getComputedStyle(n).overflowY;
+      if (n.scrollHeight > n.clientHeight + 4 && /auto|scroll|overlay/.test(oy)) return n;
+    }
+    return null;
+  }
+  async function scrollFind(getOptions, test, textOf = optText) {
+    let opts = getOptions();
+    const seen = new Set(opts.map(textOf));
+    const box = opts.length ? scrollerOf(opts) : null;
+    if (!box) return { pick: opts.find(test) || null, seen: [...seen], scrolled: false };
+    const start = box.scrollTop;
+    box.scrollTop = 0;
+    box.dispatchEvent(new Event("scroll", { bubbles: true }));
+    await sleep(150);
+    for (let step = 0; step < 300; step++) {
+      opts = getOptions();
+      for (const o of opts) seen.add(textOf(o));
+      const hit = opts.find(test);
+      if (hit) {
+        try { hit.scrollIntoView({ block: "nearest" }); } catch (_) { /* inside a shadow root */ }
+        await sleep(120);
+        return { pick: hit, seen: [...seen], scrolled: true };
+      }
+      const before = box.scrollTop, height = box.scrollHeight;
+      box.scrollTop = before + Math.max(40, Math.floor(box.clientHeight * 0.8));
+      box.dispatchEvent(new Event("scroll", { bubbles: true }));
+      await sleep(150);
+      if (box.scrollTop === before) {  // at the bottom: a list that loads more there gets a moment to add them
+        await sleep(600);
+        if (box.scrollHeight === height) break;
+      }
+    }
+    box.scrollTop = start;
+    return { pick: null, seen: [...seen], scrolled: true };
+  }
+  // the option the server says means the answer, found by scrolling to it (it may have been drawn away since)
+  async function scrollToChoice(getOptions, seen, wanted, key, textOf = optText) {
+    if (!seen.length || seen.length > 1500) return null;
+    const r = await send({ type: "choose", payload: { value: wanted, key, options: seen } }).catch(() => null);
+    const choice = r && r.ok && r.data && r.data.choice;
+    if (!choice) return null;
+    return (await scrollFind(getOptions, (o) => textOf(o) === choice, textOf)).pick;
+  }
+
   async function chooseCombobox(entry, wanted, key = "") {
     const input = entry.els[0];
     assertSafe(input);
@@ -878,13 +973,30 @@
         }
       }
       console.debug("[tailor] list fallback", input.id, JSON.stringify(wanted), "typed:", options.length, "all:", all.length);
-      if (all.length && all.length <= 1000) {
+      let asked = false;
+      if (all.length) {  // a long list: scroll it for the answer, then the server reads every option seen on the way
+        const exact = (o) => { const t = optText(o).toLowerCase(); return t === want || t.startsWith(want); };
+        const found = await scrollFind(() => comboOptions(input), exact);
+        if (found.pick) pick = found.pick;
+        else if (found.scrolled && found.seen.length > all.length) {
+          pick = await scrollToChoice(() => comboOptions(input), found.seen, wanted, key);
+          asked = true;  // already asked about every option: not again below
+        }
+      }
+      if (!pick && !asked && all.length && all.length <= 1000) {
         const r = await send({ type: "choose", payload: { value: wanted, key, options: all.map((o) => optText(o)) } });
         const choice = r && r.ok && r.data && r.data.choice;
         console.debug("[tailor] server chose", JSON.stringify(choice), r && r.ok ? "" : JSON.stringify(r));
         if (choice) pick = all.find((o) => optText(o) === choice);
       }
       options = all.length ? all : options;
+    }
+    if (!pick && !options.length && !control && document.visibilityState === "hidden") {
+      // a tab in the background draws no list: typed text would only look filled (Netflix's Country, 2026-12-01), so
+      // the box is left empty and filled again once the tab is shown
+      setNative(input, ""); fire(input, ["input"]);
+      hiddenDropdowns++;
+      throw new Error("the dropdown did not open");
     }
     if (!pick && !options.length && !control) {
       // a typed box with no list at all (Google's Employer name takes any name): the typed text is the answer
@@ -996,7 +1108,17 @@
     const inside = options.filter((o) => hasWords(text(o), want));  // inside several options: not the first one listed
     let pick = options.find((o) => text(o) === want) || options.find((o) => text(o).startsWith(want)) ||
       (inside.length === 1 ? inside[0] : null);
-    if (!pick && options.length) {  // "Master of Business Administration" in a list that says "MBA"
+    const cleanText = (o) => clean(o.textContent);
+    let asked = false;
+    if (!pick && options.length) {  // a long list: scroll down through it for the answer
+      const found = await scrollFind(() => listboxOptions(btn), (o) => text(o) === want || text(o).startsWith(want), cleanText);
+      if (found.pick) pick = found.pick;
+      else if (found.scrolled && found.seen.length > options.length) {
+        pick = await scrollToChoice(() => listboxOptions(btn), found.seen, wanted, key, cleanText);
+        asked = true;  // every option seen was already asked about
+      }
+    }
+    if (!pick && !asked && options.length) {  // "Master of Business Administration" in a list that says "MBA"
       const r = await send({ type: "choose", payload: { value: wanted, key, options: options.map((o) => clean(o.textContent)) } }).catch(() => null);
       const choice = r && r.ok && r.data && r.data.choice;
       if (choice) pick = options.find((o) => clean(o.textContent) === choice);
@@ -1151,6 +1273,43 @@
     setTimeout(check, 300);
   }
 
+  // Pause / Resume and what to fill (2026-12-01, the person: "the option when the person can hit pause or resume or what
+  // items they want it to fill in"). Both kept in storage: a pause holds on every page until Resume, and the items
+  // switched off stay off on every site. Everything is on unless the person switches it off.
+  let paused = false;
+  let fillItems = {};
+  const FILL_ITEMS = [
+    ["info", "Your info: name, contact, address, links"],
+    ["entries", "Work history and education"],
+    ["uploads", "Resume and transcript uploads"],
+    ["cover", "Cover letter"],
+    ["questions", "Yes/No and other questions (work authorization, sponsorship...)"],
+    ["selfid", "Self-ID: gender, race, orientation, veteran, disability"],
+    ["writing", "Written answers (drafted for you to check)"],
+  ];
+  const wantItem = (k) => fillItems[k] !== false;
+  async function untilResumed() { while (paused) await sleep(500); }
+  function itemOf(a, info) {
+    if (a.kind === "upload" || a.kind === "transcript") return "uploads";
+    if (a.kind === "cover") return "cover";
+    if (a.kind === "draft") return "writing";
+    if (a.category === "demographics") return "selfid";
+    if (info && info.section) return "entries";
+    if (a.source === "profile" && !a.category) return "info";
+    return "questions";
+  }
+  function showPaused() {
+    if (!panel) return;
+    const b = panel.root.getElementById("pause");
+    b.textContent = paused ? "Resume" : "Pause";
+    b.classList.toggle("secondary", !paused);
+  }
+  const loadedPrefs = chrome.storage.local.get(["fillItems", "tailorPaused"]).then((s) => {
+    fillItems = s.fillItems || {};
+    paused = s.tailorPaused === true;
+    showPaused();
+  }).catch(() => {});
+
   function ensurePanel() {
     if (panel) return panel;
     const host = document.createElement("div");
@@ -1192,9 +1351,11 @@
         <header><span>Tailor Assist</span><button id="min" title="Minimize">&#8211;</button></header>
         <div class="body">
           <div class="status" id="status">Ready. Fill checks this page against your profile.</div>
-          <div class="row"><button id="fill">Fill this page</button><button id="rescan" class="secondary">Re-scan</button></div>
+          <div class="row"><button id="fill">Fill this page</button><button id="rescan" class="secondary">Re-scan</button><button id="pause" class="secondary">Pause</button></div>
           <div class="row"><a id="chatdl" class="dlbtn off" title="The resume this page gets: tailored to this posting when it could be. Ready after Fill this page.">⬇ Download resume PDF</a></div>
           <div id="needs"></div>
+          <details class="chat" id="itemsbox"><summary>What Tailor fills</summary>
+            <div class="note">Untick anything you want to fill yourself. Kept for every application.</div><div id="items"></div></details>
           <label class="note" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="autofill" checked>
             Fill automatically when an application opens</label>
           <label class="note" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="autostep" checked>
@@ -1231,6 +1392,33 @@
       run();
     });
     root.getElementById("rescan").addEventListener("click", () => run());
+    root.getElementById("pause").addEventListener("click", async () => {
+      paused = !paused;
+      await chrome.storage.local.set({ tailorPaused: paused }).catch(() => {});
+      showPaused();
+      if (paused) { cancelNext = false; setStatus("Paused: Tailor stops filling and does not go to the next step. Press Resume to carry on."); return; }
+      setStatus("Resumed.");
+      if (!running) { if (!filledOnce) run(); else maybeNewStep(); }  // a step reached while paused gets filled now
+    });
+    {
+      const list = root.getElementById("items");
+      for (const [key, label] of FILL_ITEMS) {
+        const row = document.createElement("label");
+        row.className = "note";
+        row.style.cssText = "display:flex;gap:6px;align-items:center;margin-top:4px";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.dataset.item = key;
+        box.checked = wantItem(key);
+        box.addEventListener("change", async () => {
+          fillItems = { ...fillItems, [key]: box.checked };
+          await chrome.storage.local.set({ fillItems }).catch(() => {});
+        });
+        row.append(box, document.createTextNode(label));
+        list.appendChild(row);
+      }
+      loadedPrefs.then(() => { for (const b of list.querySelectorAll("input")) b.checked = wantItem(b.dataset.item); showPaused(); });
+    }
     root.getElementById("min").addEventListener("click", () => root.getElementById("box").classList.toggle("min"));
     root.getElementById("chat").addEventListener("toggle", () => { if (root.getElementById("chat").open) refreshChatFields(); });
     root.getElementById("chatgo").addEventListener("click", () => chatWrite());
@@ -1261,6 +1449,7 @@
     panel = { host, root, status: root.getElementById("status"), needs: root.getElementById("needs"),
               fill: root.getElementById("fill"), rescan: root.getElementById("rescan"), tailor: root.getElementById("tailornote"),
               download: root.getElementById("download"), chatdl: root.getElementById("chatdl") };
+    showPaused();
     return panel;
   }
 
@@ -1540,7 +1729,9 @@
   // never on the Review step, never more than 8 steps in a row, and never a button that says submit.
   // Any site since 2026-10-06 (the person: "navigate throughout multiple pages on its own ... stop at review"): a step
   // button whose whole text is one of these words, never one that also says submit/apply/send/finish/confirm/sign.
-  const NEXT_TEXT = /^(?:save and continue|save & continue|save and next|next|next step|continue|continue to next step|proceed|next page|review|review application|review (?:my|your) application)$/i;
+  // "Next: Questions", "Continue to Review", "Save & Next", "Go to next step" (2026-11-22: more of the wordings sites use;
+  // anything with submit/apply/send words is still never pressed, see NEVER_PRESS)
+  const NEXT_TEXT = /^(?:save (?:and|&) (?:continue|next|proceed)|next|next step|next page|next section|go to (?:the )?next step|continue|continue application|continue to (?:the )?(?:next step|next page|next section|review|questions|[a-z][a-z ]{2,30})|proceed|proceed to (?:the )?(?:next step|review)|(?:next|continue)\s*[:\-–]\s*[a-z][a-z &]{2,30}|review|review application|review (?:my|your) application)$/i;
   const NEVER_PRESS = /submit|apply|send|finish|confirm|sign|delete|remove|withdraw|cancel|previous|back|exit|draft|later|upload/i;
   const FINAL_TEXT = /^(?:submit|submit application|submit my application|submit your application|send application|send|apply|apply now|finish|complete|complete application)$/i;
   const isWorkday = () => /(?:^|\.)myworkdayjobs\.com$|(?:^|\.)myworkday\.com$|(?:^|\.)myworkdaysite\.com$/.test(location.hostname);
@@ -1623,7 +1814,8 @@
   const WORK_WORDS = /experience|employ|work|job|position|career/i;
   const wordsOf = (b) => clean(b.textContent) || clean(b.getAttribute("aria-label"));
   function sectionOfButton(btn) {
-    const t = wordsOf(btn);
+    // "+ Add" whose aria-label says "Add Education" (Workable, 2026-11-23): the label names the section
+    const t = clean(btn.textContent) + " " + clean(btn.getAttribute("aria-label"));
     if (EDU_WORDS.test(t) !== WORK_WORDS.test(t)) return EDU_WORDS.test(t) ? "education" : "experience";
     const placed = [...fieldInfo.values()].filter((f) => f.section).map((f) => [registry.get(f.id)?.els[0], f.section]).filter((x) => x[0]);
     for (let node = btn.parentElement, i = 0; node && i < 8 && node !== document.body; node = node.parentElement, i++) {
@@ -1717,6 +1909,18 @@
       d.querySelectorAll("input, select, textarea").length > 0 && d.querySelectorAll("input, select, textarea").length <= 24 &&
       !d.querySelector("input[type=file], input[type=email], input[type=password]")).pop() || null;
   }
+  // An editor drawn in the page under the section's Add (Workable, 2026-11-23: "+ Add" opens School, Field of study,
+  // Degree, dates and Update / Cancel in place, no dialog): the smallest block around the Add button that now holds a
+  // Save-type button and a few boxes, and nothing of the application itself (resume, email, password)
+  function inlineEditor(addBtn) {
+    if (!addBtn || !addBtn.isConnected) return null;
+    for (let n = addBtn.parentElement, i = 0; n && i < 6 && n !== document.body; n = n.parentElement, i++) {
+      const boxes = n.querySelectorAll("input, select, textarea");
+      if (n.querySelector("input[type=file], input[type=email], input[type=password], #tailor-panel-host")) return null;
+      if (boxes.length && boxes.length <= 24 && editorSaveButton(n)) return n;
+    }
+    return null;
+  }
   const EDITOR_SAVE = /^(?:save|done|ok|add|update|save (?:and|&) close|save changes|save entry|add (?:this )?(?:education|experience|degree|school|job|position|employment|work experience))$/i;
   const buttonWords = (b) => wordsOf(b) || clean(b.value || "");
   function editorSaveButton(dlg) {
@@ -1736,11 +1940,17 @@
   }
   // the section an Add button belongs to: the nearest block with a title (never the whole form, whose other sections
   // name the same university)
+  // ... and never so wide that it takes in another section's Add (Workable, 2026-11-23: its titles are plain <p>, the
+  // nearest heading was the whole form's, and the schools there read as jobs already added)
   function sectionBox(btn) {
+    let best = null;
     for (let n = btn.parentElement, i = 0; n && i < 6 && n !== document.body; n = n.parentElement, i++) {
+      const otherAdd = [...n.querySelectorAll("button, [role='button'], a")].some((b) => b !== btn && ADD_WORDS.test(wordsOf(b)));
+      if (otherAdd) break;
+      best = n;
       if (n.querySelector("h1, h2, h3, h4, h5, legend")) return n;
     }
-    return btn.parentElement || document.body;
+    return best || btn.parentElement || document.body;
   }
   async function modalEntries(state) {
     if (addRounds >= 2 || isWorkday() || isGreenhouse() || isGoogleCareers() || isAshby()) return 0;
@@ -1761,7 +1971,7 @@
         const before = document.querySelectorAll("input, textarea, select").length;
         btn.click();  // this section's own Add button, checked right above
         let dlg = null;
-        for (let t = 0; t < 16 && !dlg; t++) { await sleep(250); dlg = entryEditor(); }
+        for (let t = 0; t < 16 && !dlg; t++) { await sleep(250); dlg = entryEditor() || inlineEditor(btn); }
         if (!dlg) return added + (document.querySelectorAll("input, textarea, select").length > before ? 1 : 0);  // boxes in the page: the usual way
         const what = (section === "education" ? "school " : "job ") + (k + 1) + " of " + mine.length;
         setStatus(`Adding ${what}: ${mine[k].label}...`);
@@ -1778,7 +1988,8 @@
         assertEditorSave(save, dlg, section);
         save.click();  // the entry editor's own Save, checked right above
         let closed = false;
-        for (let t = 0; t < 24 && !closed; t++) { await sleep(250); closed = !dlg.isConnected || !isVisible(dlg); }
+        // a dialog closes; an editor drawn in the page (Workable) loses its Save button when the entry is kept
+        for (let t = 0; t < 24 && !closed; t++) { await sleep(250); closed = !dlg.isConnected || !isVisible(dlg) || !editorSaveButton(dlg); }
         if (!closed) {
           state.needs.push({ label: mine[k].label, reason: "the site's editor did not save it: fix what it shows, then Save", entry: null });
           renderNeeds(state.needs);
@@ -1914,7 +2125,12 @@
         groups.add(el.name);
         const group = el.name ? deepAll("input").filter((r) => r.type === "radio" && r.name === el.name) : [el];
         if (!group.some((r) => r.checked)) out.push(name);
-      } else if (t === "checkbox") { if (!el.checked) out.push(name); }
+      } else if (t === "checkbox") {
+        // boxes sharing a name are one check-all-that-apply question: any ticked box answers it (2026-12-01)
+        const group = el.name ? deepAll("input").filter((c) => c.type === "checkbox" && c.name === el.name) : [el];
+        if (group.length > 1) { if (groups.has("cb|" + el.name)) continue; groups.add("cb|" + el.name); }
+        if (!group.some((c) => c.checked)) out.push(name);
+      }
       else if (t === "file") { if (!el.files || !el.files.length) out.push(name); }
       else if (isEmptyNow(el)) out.push(name);
     }
@@ -2004,23 +2220,72 @@
     return true;
   }
 
+  // a question the person answered: a radio group with a pick, a ticked box, a chosen file, a box with a value
+  function answered(el) {
+    if (!el || !el.isConnected) return true;  // taken away by the page: nothing to wait for
+    const t = (el.type || "").toLowerCase();
+    if (t === "radio") return (el.name ? deepAll("input").filter((r) => r.type === "radio" && r.name === el.name) : [el]).some((r) => r.checked);
+    // a check-all-that-apply question is answered by any of its boxes, not only the first one (Netflix's gender
+    // list waited forever on "Agender", 2026-12-01)
+    if (t === "checkbox") return (el.name ? deepAll("input").filter((c) => c.type === "checkbox" && c.name === el.name) : [el]).some((c) => c.checked);
+    if (t === "file") return !!(el.files && el.files.length);
+    return !isEmptyNow(el);
+  }
+  let waiting = 0;
+  async function waitForAnswers(result) {
+    const mine = ++waiting;
+    const startStep = activeStepName(), startUrl = location.href;
+    const els = result.requiredEls || [];
+    for (let i = 0; i < 900; i++) {  // up to 30 minutes
+      await sleep(2000);
+      if (mine !== waiting) return;
+      if (running || paused) continue;
+      const box = panel && panel.root.getElementById("autonext");
+      if (!box || !box.checked) return;
+      // the person moved on themselves: the new step is filled by maybeNewStep
+      if (location.href !== startUrl || activeStepName() !== startStep) return;
+      if (!els.every(answered) || emptyRequired().length) continue;
+      await sleep(2500);  // a moment more: the person may still be typing
+      if (mine !== waiting || !els.every(answered) || emptyRequired().length) continue;
+      setStatus("Required questions answered.");
+      await maybeGoNext({ ...result, requiredNeeds: 0, requiredEls: [], review: [] });
+      return;
+    }
+  }
+
   async function maybeGoNext(result) {
     const p = panel;
     const box = p && p.root.getElementById("autonext");
     if (!box || !box.checked || !result || !result.ok || result.empty) return;
+    await untilResumed();
     const atEnd = onReviewStep();
     if (result.requiredNeeds && !atEnd) {  // a required question only the person can answer: the step waits for it
-      setStatus(p.status.textContent + " Answer the required question(s) under Needs you, then click the page's Next: the next step is filled for you.");
+      // (2026-11-25, the person: "make project tailor navigate through next pages automatically"): it waits for the
+      // answer, then goes on by itself; the person can still click Next themselves
+      setStatus(p.status.textContent + " Answer the required question(s) under Needs you: Tailor goes on to the next step once they are answered.");
+      waitForAnswers(result);
       return;
     }
     await addToReview(result.review);  // optional questions and drafts: checked at the end, before Submit
     if (atEnd) { await announceReview(result); return; }
     // an error can flash while a date is typed or a box hides (Huron, 2026-10-28): look again before stopping
     if (pageErrors()) await sleep(1500);
-    if (pageErrors()) { setStatus("The page shows an error on this step: fix it, then click Next yourself."); return; }
+    if (pageErrors()) {
+      // the person fixes it, then Tailor goes on by itself (2026-12-01: "make it hit the next page automatically")
+      setStatus("The page shows an error on this step: fix it and Tailor goes on to the next step by itself.");
+      const startUrl = location.href, startStep = activeStepName(), mine = ++waiting;
+      for (let i = 0; i < 300; i++) {  // up to 10 minutes
+        await sleep(2000);
+        if (mine !== waiting || location.href !== startUrl || activeStepName() !== startStep) return;
+        const b = panel && panel.root.getElementById("autonext");
+        if (!b || !b.checked) return;
+        if (!pageErrors() && !emptyRequired().length) { await sleep(1500); if (!pageErrors()) break; }
+        if (i === 299) return;
+      }
+    }
     const flow = (await chrome.storage.local.get("autoFlow").catch(() => ({}))).autoFlow || {};
     const steps = flow.host === location.hostname && Date.now() - (flow.at || 0) < FLOW_MS ? (flow.steps || 0) : 0;
-    if (autoNextCount >= 8 || steps >= 10) {
+    if (autoNextCount >= 15 || steps >= 15) {
       setStatus(p.status.textContent + " Stopped going on by itself after " + steps + " steps: click Next to carry on.");
       return;
     }
@@ -2034,19 +2299,23 @@
       setStatus(done + ` Going to the next step in ${s} s...`);
       await sleep(1000);
       if (cancelNext) { stopRow.style.display = "none"; setStatus(done + " Stayed on this step."); return; }
+      if (paused) { stopRow.style.display = "none"; await untilResumed(); s = 4; stopRow.style.display = "flex"; }  // counts again
     }
     stopRow.style.display = "none";
     try { assertNextButton(btn); } catch (e) { setStatus(done + " " + e.message); return; }
-    const before = location.href + "|" + activeStepName() + "|" + [...formKeys()].sort().join(",");
+    // the page's words too: two steps with no boxes at all (an information page, then Review) look alike otherwise
+    const where = () => location.href + "|" + activeStepName() + "|" + [...formKeys()].sort().join(",") + "|" + pageText().slice(0, 3000);
+    const before = where();
     autoNextCount++;
     // a step that loads as a new page (not a single-page app) carries on there: same site, for a few minutes
     await chrome.storage.local.set({ autoFlow: { host: location.hostname, at: Date.now(), steps: steps + 1, nextAt: Date.now() } }).catch(() => {});
     btn.click();  // the step's own Next button, checked right above: never Submit, never on Review
     for (let i = 0; i < 24; i++) {  // the new step is filled by maybeNewStep once its fields appear
       await sleep(500);
-      if (location.href + "|" + activeStepName() + "|" + [...formKeys()].sort().join(",") !== before) {
+      if (where() !== before) {
         await sleep(900);
         if (onReviewStep()) await announceReview();  // a Review page has nothing to fill: say so here
+        else await maybeEmptyStep();  // a step with nothing to fill (an information page): straight on
         return;
       }
     }
@@ -2086,8 +2355,8 @@
       // the person's order (2026-10-07): the plain facts first, then the tailored resume, then the cover letter, then
       // written answers. Tailoring runs meanwhile; only the resume upload and the letter wait for it.
       tailoring = tailorResume(p).catch(() => null);
-      await prepareEntries();
-      await modalEntries(state);
+      await untilResumed();
+      if (wantItem("entries")) { await prepareEntries(); await modalEntries(state); }
       let any = false;
       // Answering one question can reveal follow-ups (a race question after the Hispanic/Latino one), so the form is
       // read once more and only the fields that were not there before are handled. Never more than two passes.
@@ -2123,6 +2392,7 @@
       const stillThere = (n) => { const el = n.entry && n.entry.els && n.entry.els[0]; return !!el && el.isConnected && (el.type === "file" || isVisible(el)); };
       lastResult = { ok: true, filled: state.filled, drafted: state.drafted, needs: state.needs.length,
                      requiredNeeds: state.needs.filter((n) => stillThere(n) && needIsRequired(n)).length,
+                     requiredEls: state.needs.filter((n) => stillThere(n) && needIsRequired(n)).map((n) => n.entry.els[0]),
                      review: [...state.needs.map((n) => (n.label || "a question") + (n.reason ? " (" + n.reason + ")" : "")),
                               ...(state.draftLabels || []).map((l) => "Drafted answer: " + l)] };
       // this site is mid-application: its next page is filled on arrival, even when the person clicks Next themselves
@@ -2152,7 +2422,7 @@
       const add = lastAdd; lastAdd = null;
       const remove = isGoogleCareers() ? lastRemove : []; lastRemove = [];
       console.debug("[tailor] entries", JSON.stringify(add), "rounds", addRounds);
-      if (addRounds < 2 && (remove.length || (add && (add.experience || add.education || add.websites)))) {
+      if (addRounds < 2 && wantItem("entries") && (remove.length || (add && (add.experience || add.education || add.websites)))) {
         addRounds++;
         const held = lastResult;  // the fill's own result: used if there turns out to be nothing to fix
         lastResult = null;
@@ -2217,7 +2487,7 @@
   }
 
   function maybeNewStep() {
-    if (!filledOnce || running || autoRuns >= 12 || !panel || !panel.root.getElementById("autostep").checked) return;
+    if (paused || !filledOnce || running || autoRuns >= 12 || !panel || !panel.root.getElementById("autostep").checked) return;
     // A new step replaces the form (Next): most of the old fields are gone. New fields on the same page (a follow-up
     // question, a site re-render) are not a step, and re-filling would overwrite what the person already edited.
     const now = formKeys();
@@ -2269,7 +2539,11 @@
       // within: only the boxes of one entry editor (a dialog), when an entry is added that way
       const fields = collectFields().filter((f) => !state.seen.has(fieldKey(f)) &&
         (!within || within.contains(registry.get(f.id).els[0])));
-      if (!fields.length) { if (pass === 0) setStatus("No fillable fields found on this page."); return { ok: true, empty: true }; }
+      if (!fields.length) {
+        // Workday's Review step has nothing to fill: say it is ready for the person, not "no fields" (2026-11-23)
+        if (pass === 0) { if (onReviewStep()) { reviewAnnounced = false; await announceReview(); } else setStatus("No fillable fields found on this page."); }
+        return { ok: true, empty: true };
+      }
       fields.forEach((f) => state.seen.add(fieldKey(f)));
       // resume_id: the resume tailored to this posting, so the form's answers follow it (bullets, degree order, offices)
       const resp = await send({ type: "plan", payload: { url: location.href, title: document.title, page_text: pageText(), fields,
@@ -2293,8 +2567,11 @@
         const entry = registry.get(a.field_id);
         const info = fieldInfo.get(a.field_id);
         if (!entry) continue;
+        await untilResumed();
+        // a kind the person fills themselves ("What Tailor fills"): left as it is, never flagged either
+        if (!wantItem(itemOf(a, info))) continue;
         try {
-          if (a.kind === "fill") { fillText(entry.els[0], a.value); mark(entry, "tailor-filled", "Filled from your profile"); filled++; typed.push({ entry, info, value: a.value, key: a.reason }); state.done.push({ key: fieldKey(info), entry }); }
+          if (a.kind === "fill") { await fillText(entry.els[0], a.value); mark(entry, "tailor-filled", "Filled from your profile"); filled++; typed.push({ entry, info, value: a.value, key: a.reason }); state.done.push({ key: fieldKey(info), entry }); }
           else if (a.kind === "select") { (entry.els[0].tagName === "BUTTON" || entry.els[0].getAttribute("role") === "button" ? chooseButton : chooseOption)(entry, a.value); mark(entry, "tailor-filled", "Filled from your profile"); filled++; state.done.push({ key: fieldKey(info), entry }); }
           else if (a.kind === "combobox") { await (isListboxButton(entry.els[0]) ? chooseListbox(entry, a.value, a.reason) : chooseCombobox(entry, a.value, a.reason)); mark(entry, "tailor-filled", a.source === "answer_sheet" ? "Filled from your saved answer" : "Filled from your profile"); filled++; state.done.push({ key: fieldKey(info), entry }); }
           else if (a.kind === "multi") {
@@ -2471,7 +2748,7 @@
     signInSaid = false;
     const fields = collectFields();
     let looksLikeApplication = fields.length >= 6 && fields.some((f) => /first name|last name|e-?mail|r[eé]sum[eé]|legal name/i.test(f.label + " " + f.name));
-    if (!looksLikeApplication && fields.length >= 2) {
+    if (!looksLikeApplication && fields.length >= (flowHere ? 1 : 2)) {
       // the next step of an application that loaded as a new page ("Application Questions", "Voluntary Disclosures"),
       // never the site's job search ("Search jobs", "Location") the person opens after applying
       const flow = (await chrome.storage.local.get("autoFlow").catch(() => ({}))).autoFlow || {};
@@ -2482,8 +2759,9 @@
     }
     if (!looksLikeApplication || autoStarted) return;
     autoStarted = true;
-    const s = await chrome.storage.local.get(["autoFill", "filledPages"]).catch(() => ({}));
+    const s = await chrome.storage.local.get(["autoFill", "filledPages", "tailorPaused"]).catch(() => ({}));
     if (s.autoFill === false) return;
+    if (s.tailorPaused === true) { setStatus("Paused. Press Resume and Tailor fills this page."); return; }
     // a page Tailor already filled (Chrome reloads tabs it put to sleep: DoorDash 2026-10-09 re-filled and re-tailored
     // after the person came back to it): not again on its own; the Fill button still works
     const at = (s.filledPages || {})[pageKey()];
@@ -2513,6 +2791,25 @@
     }).catch(() => {});
   }
 
+  // A step with nothing to fill (an information page whose only control is Continue), reached by Tailor's own Next
+  // (2026-11-25): pressed on through like any other step, never on Review, never on a sign-in page.
+  let emptyStepTried = "";
+  async function maybeEmptyStep() {
+    if (paused || running || window !== window.top || onSignInPage() || onReviewStep()) return;
+    const flow = (await chrome.storage.local.get("autoFlow").catch(() => ({}))).autoFlow || {};
+    if (flow.host !== location.hostname || Date.now() - (flow.nextAt || 0) > 60000) return;
+    const here = location.href + "|" + activeStepName();
+    if (emptyStepTried === here) return;
+    emptyStepTried = here;
+    await sleep(1500);  // the step's own fields may still be on their way
+    if (running || collectFields().length || !nextButton()) { emptyStepTried = ""; return; }
+    const s = await chrome.storage.local.get("autoNext").catch(() => ({}));
+    if (s.autoNext === false) return;
+    ensurePanel();
+    setStatus("Nothing to fill on this step.");
+    await maybeGoNext({ ok: true, filled: 0, requiredNeeds: 0, review: [] });
+  }
+
   async function maybeReviewArrived() {  // a step loaded as a new page that is the Review page (nothing to fill)
     if (reviewAnnounced || filledOnce || running || window !== window.top) return;
     const flow = (await chrome.storage.local.get("autoFlow").catch(() => ({}))).autoFlow || {};
@@ -2529,7 +2826,10 @@
     }
     if (flowHere && onSignInPage()) { ensurePanel(); maybeAutoFill(); return; }  // on the way to an application
     const n = deepAll("input, select, textarea").filter((e) => !SKIP_TYPES.has((e.type || "").toLowerCase())).length;
-    if (n < 3) {  // a job description with no form yet: the role-fit read is the panel's whole job here
+    // the next step of an application Tailor is stepping through may ask only one or two things ("Application
+    // Questions": work authorization and a link, 2026-11-22): it is filled too
+    if (n < 3 && !(flowHere && n >= 1)) {  // a job description with no form yet: the role-fit read is the panel's whole job here
+      if (flowHere && n === 0) { maybeEmptyStep(); return; }  // a step of the application with nothing to fill
       if (knownSite() && looksLikePosting(pageText())) { ensurePanel(); checkFit().catch(() => {}); }
       return;
     }
@@ -2554,7 +2854,9 @@
     const labels = deepAll("input, select, textarea").filter((e) => !SKIP_TYPES.has((e.type || "").toLowerCase()) && isVisible(e))
       .map((e) => labelOf(e) + " " + (e.name || "") + " " + (e.id || ""));
     const has = (re) => labels.some((l) => re.test(l));
-    return labels.length >= 4 && has(/e-?mail/i) && (has(/first.?name|last.?name|full.?name|legal name/i) || has(/r[eé]sum[eé]|\bcv\b/i)) ||
+    // a candidate profile that shows the email as fixed text (Lenovo's Edit Profile, 2026-11-24): name and phone boxes
+    return labels.length >= 4 && has(/first.?name/i) && has(/last.?name/i) && has(/phone|mobile/i) ||
+      labels.length >= 4 && has(/e-?mail/i) && (has(/first.?name|last.?name|full.?name|legal name/i) || has(/r[eé]sum[eé]|\bcv\b/i)) ||
       (!!document.querySelector("input[type=file]") && has(/r[eé]sum[eé]|\bcv\b/i));
   }
   maybeShowPanel();

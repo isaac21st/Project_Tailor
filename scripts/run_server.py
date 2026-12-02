@@ -17,6 +17,7 @@ import uvicorn  # noqa: E402
 from tailor.config import ModelSettings, load_settings  # noqa: E402
 from tailor.fill.profile import profile_from_resume  # noqa: E402
 from tailor.llm import make_client  # noqa: E402
+from tailor.llm.clients import FallbackClient, HttpChatClient  # noqa: E402
 from tailor.resume.auto import default_resume  # noqa: E402
 from tailor.resume.render import render_resume  # noqa: E402
 from tailor.resume.schema import Resume  # noqa: E402
@@ -33,6 +34,10 @@ def main() -> int:
     ap.add_argument("--claude-model", default="claude-sonnet-5-5", help="which Claude model --model claude uses")
     ap.add_argument("--ollama-model", default="qwen3:8b",
                     help="which Ollama model --model ollama uses (default qwen3:8b; qwen3:4b-instruct or qwen3:1.7b need less disk and memory)")
+    ap.add_argument("--wordings-url", default="",
+                    help="OpenAI-compatible server of the fine-tuned keyword-wording model (scripts/finetune/serve.sh), "
+                         "e.g. http://127.0.0.1:8090/v1; when it is not running, the regular model writes wordings")
+    ap.add_argument("--wordings-model", default="default_model", help="model name that server answers to (mlx_lm.server: default_model)")
     ap.add_argument("--show-token", action="store_true", help="print the token (default: only its file location)")
     ap.add_argument("--resume-pdf", type=Path, help="the resume PDF the extension uploads (default: output/current_resume.pdf)")
     args = ap.parse_args()
@@ -57,7 +62,8 @@ def main() -> int:
     profile = profile_from_resume(resume, overrides=extra.get("name_overrides"), extras=extra.get("extras"),
                                   education_starts=extra.get("education_starts"),
                                   education_order=extra.get("education_order"),
-                                  fields_of_study=extra.get("fields_of_study"))
+                                  fields_of_study=extra.get("fields_of_study"),
+                                  form_only_jobs=extra.get("form_only_jobs"))
 
     pdf = args.resume_pdf or settings.output_dir / "current_resume.pdf"
     if args.resume_pdf and not pdf.exists():
@@ -81,7 +87,12 @@ def main() -> int:
         print(f"Token: {token}")
     print("Paste the token into the extension's Options page once. Ctrl+C stops the server.\n")
 
-    app = create_app(settings, make_client(settings.model, settings.data_dir), profile, token, pdf, base_resume=resume)
+    client = make_client(settings.model, settings.data_dir)
+    wordings_client = None
+    if args.wordings_url and settings.model.kind != "stub":
+        wordings_client = FallbackClient(HttpChatClient(args.wordings_url, args.wordings_model, timeout_s=300), client)
+        print(f"Keyword wordings: fine-tuned model at {args.wordings_url} (falls back to {settings.model.model})")
+    app = create_app(settings, client, profile, token, pdf, base_resume=resume, wordings_client=wordings_client)
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
     return 0
 

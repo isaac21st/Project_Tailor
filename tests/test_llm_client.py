@@ -34,9 +34,6 @@ class HttpChatClientTests(unittest.TestCase):
                 HttpChatClient("http://x/v1", "qwen3:4b").complete("hi")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class AnthropicClientTests(unittest.TestCase):
     def test_request_shape_and_json_fence(self):
@@ -74,3 +71,36 @@ class AnthropicClientTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}), tempfile.TemporaryDirectory() as d:
             with self.assertRaises(ValueError):
                 make_client(ModelSettings(kind="anthropic", model="claude-sonnet-5-5"), d)
+
+
+
+class FallbackClientTests(unittest.TestCase):
+    """The fine-tuned wordings model (scripts/finetune) is optional: when its server is down, the regular model answers."""
+
+    def test_regular_model_answers_when_finetuned_server_is_down(self):
+        import httpx
+
+        from tailor.llm.clients import FallbackClient, StubClient
+
+        calls = []
+
+        class Down:
+            model = "qwen3-8b-wordings"
+
+            def complete(self, prompt, **kw):
+                calls.append(prompt)
+                raise httpx.ConnectError("refused")
+
+        c = FallbackClient(Down(), StubClient("from fallback"))
+        self.assertEqual(c.complete("x"), "from fallback")
+        self.assertEqual(c.complete("y"), "from fallback")
+        self.assertEqual(len(calls), 1)  # not retried until retry_s has passed
+
+    def test_finetuned_model_answers_when_up(self):
+        from tailor.llm.clients import FallbackClient, StubClient
+
+        self.assertEqual(FallbackClient(StubClient("tuned"), StubClient("regular")).complete("x"), "tuned")
+
+
+if __name__ == "__main__":
+    unittest.main()

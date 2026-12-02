@@ -113,6 +113,34 @@ class ShellClient:
         return strip_think(done.stdout)
 
 
+class FallbackClient:
+    """Ask `primary`; when it cannot be reached, ask `fallback` instead and leave `primary` alone for `retry_s`.
+    Used for the keyword-wording model fine-tuned on this Mac (scripts/finetune): when its server is not running,
+    wordings come from the regular model as before."""
+
+    def __init__(self, primary: LLMClient, fallback: LLMClient, retry_s: float = 600.0):
+        self.primary, self.fallback, self.retry_s = primary, fallback, retry_s
+        self._down_until = 0.0
+
+    @property
+    def model(self) -> str:
+        import time
+
+        return getattr(self.fallback if time.time() < self._down_until else self.primary, "model", "")
+
+    def complete(self, prompt, *, system=None, json_mode=False, max_tokens=1024, temperature=0.2):
+        import time
+
+        if time.time() >= self._down_until:
+            try:
+                return self.primary.complete(prompt, system=system, json_mode=json_mode, max_tokens=max_tokens,
+                                             temperature=temperature)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                self._down_until = time.time() + self.retry_s
+        return self.fallback.complete(prompt, system=system, json_mode=json_mode, max_tokens=max_tokens,
+                                      temperature=temperature)
+
+
 class StubClient:
     """Returns canned text: a fixed string, or the first value whose key appears in the prompt."""
 

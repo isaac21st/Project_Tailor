@@ -17,6 +17,7 @@ dismissed or saved).
 from __future__ import annotations
 
 import hashlib
+import time
 import html
 import json
 import re
@@ -70,7 +71,9 @@ DEFAULT_COMPANIES = {
                    "vercel", "nuro", "headway"],
     "lever": ["palantir", "spotify", "attentive", "kraken", "outreach", "wealthfront", "zoox"],
     "ashby": ["ramp", "openai", "notion", "linear", "plaid", "vanta", "perplexity", "cursor", "harvey"],
-    "sites": ["google", "bcg", "newgrad_pm"],
+    "sites": ["google", "bcg", "newgrad_pm", "amazon", "microsoft", "netflix"],
+    "workable": [],
+    "jazzhr": [],
     "workday": ["https://accenture.wd103.myworkdayjobs.com/AccentureCareers",
                 "https://pwc.wd3.myworkdayjobs.com/Global_Experienced_Careers",
                 "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite",
@@ -131,7 +134,7 @@ class Prefs:
             elif kind == "sites":
                 items = [u for u in items if u in SITES]
             else:
-                items = [re.sub(r"[^a-z0-9_-]", "", u.lower()) for u in items]
+                items = [re.sub(r"[^a-z0-9_:-]", "", u.lower()) for u in items]  # "eu:" marks an EU Greenhouse board
             comp[kind] = [x for x in dict.fromkeys(items) if x][:150]
         self.companies = comp
         return self
@@ -160,7 +163,9 @@ def _job(source: str, company: str, title: str, url: str, location: str, text: s
 
 
 def greenhouse(client: httpx.Client, board: str) -> list[dict]:
-    r = client.get(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs", params={"content": "true"})
+    # "eu:altmansolonuslp": a board on Greenhouse's EU servers (job-boards.eu.greenhouse.io)
+    host, name = ("boards.eu.greenhouse.io", board[3:]) if board.startswith("eu:") else ("boards-api.greenhouse.io", board)
+    r = client.get(f"https://{host}/v1/boards/{name}/jobs", params={"content": "true"})
     if r.status_code != 200:
         return []
     return [_job("greenhouse", board, j.get("title", ""), j.get("absolute_url", ""),
@@ -195,6 +200,45 @@ def ashby(client: httpx.Client, org: str) -> list[dict]:
         comp = (j.get("compensation") or {}).get("compensationTierSummary", "")
         out.append(_job("ashby", org, j.get("title", ""), j.get("jobUrl", ""), loc,
                         f"{text}\n{comp}" if comp else text, j.get("publishedAt", "")))
+    return out
+
+
+def workable(client: httpx.Client, account: str, title_ok: Callable[[str], bool] = lambda t: True) -> list[dict]:
+    """apply.workable.com/<account>: the list, then each kept role's description (small boutiques use it: Pathstone
+    Partners)."""
+    r = client.get(f"https://apply.workable.com/api/v1/widget/accounts/{account}")
+    if r.status_code != 200:
+        return []
+    out = []
+    for j in r.json().get("jobs", [])[:60]:
+        title, code = j.get("title", ""), j.get("shortcode", "")
+        if not code or not title_ok(title):
+            continue
+        loc = ", ".join(x for x in (j.get("city"), j.get("state"), j.get("country")) if x)
+        d = client.get(f"https://apply.workable.com/api/v2/accounts/{account}/jobs/{code}")
+        body = d.json() if d.status_code == 200 else {}
+        text = "\n".join(_text(body.get(k, "")) for k in ("description", "requirements", "benefits"))
+        out.append(_job("workable", account, title, f"https://apply.workable.com/{account}/j/{code}/", loc, text,
+                        j.get("published_on", "")))
+    return out
+
+
+def jazzhr(client: httpx.Client, sub: str, title_ok: Callable[[str], bool] = lambda t: True) -> list[dict]:
+    """<sub>.applytojob.com (JazzHR): the board page lists each role with its city; each role's page has the text
+    (Blue Matter)."""
+    r = client.get(f"https://{sub}.applytojob.com/apply")
+    if r.status_code != 200:
+        return []
+    out = []
+    for m in re.finditer(r'<a href="(https://[\w-]+\.applytojob\.com/apply/\w{6,}/[^"]*)">\s*(.*?)\s*</a>\s*</h3>(.*?)</li>\s*</ul>',
+                         r.text, re.S):
+        url, title = m.group(1), html.unescape(re.sub(r"\s+", " ", m.group(2))).strip()
+        loc = _text(m.group(3)).splitlines()[0].strip() if _text(m.group(3)) else ""  # the city, not the team
+        if not title_ok(title) or len(out) >= 60:
+            continue
+        d = client.get(url)
+        part = re.search(r'id="job-description"(.*?)(?:<div[^>]*id="resumator-|</main>|$)', d.text, re.S) if d.status_code == 200 else None
+        out.append(_job("jazzhr", sub, title, url, loc, _text(part.group(1)) if part else ""))
     return out
 
 
@@ -339,9 +383,120 @@ def newgrad_pm(client: httpx.Client) -> list[dict]:
     return out
 
 
+# big tech's own careers sites (2026-11-23, the person: "what about roles from tech giants"): what a visitor's search gets
+BIG_TECH_QUERIES = ("product manager", "program manager", "product marketing", "business operations", "strategy",
+                    "user experience researcher", "mba", "university graduate", "2027", "early career", "new grad",
+                    "rotational")
+
+
+def amazon_jobs(client: httpx.Client, queries: tuple[str, ...] = BIG_TECH_QUERIES, per: int = 100) -> list[dict]:
+    """Amazon's U.S. openings from amazon.jobs' own search (JSON), with their qualifications."""
+    out: dict[str, dict] = {}
+    for q in queries:
+        r = client.get("https://www.amazon.jobs/en/search.json", params={"base_query": q, "result_limit": per, "country": "USA",
+                                                                        "sort": "recent"})
+        if r.status_code != 200:
+            continue
+        for j in r.json().get("jobs", []):
+            url = "https://www.amazon.jobs" + (j.get("job_path") or "")
+            if url in out or not j.get("job_path"):
+                continue
+            text = "\n".join(_text(j.get(k) or "") for k in ("description", "basic_qualifications", "preferred_qualifications"))
+            out[url] = _job("sites", "amazon", j.get("title", ""), url, j.get("normalized_location") or j.get("location", ""),
+                            text, j.get("posted_date", ""))
+    return list(out.values())
+
+
+def _eightfold(client: httpx.Client, host: str, domain: str, company: str, queries: tuple[str, ...], details: int,
+               search_path: str, detail_url) -> list[dict]:
+    """Careers sites run on Eightfold (Microsoft, Netflix): the search's list, then each new role's own description."""
+    found: dict[str, dict] = {}
+    for q in queries:
+        params = {"domain": domain, "query": q, "location": "United States", "start": 0, "num": 50}
+        if company == "microsoft":
+            params["filter_seniority"] = "Entry"
+        r = client.get(f"https://{host}{search_path}", params=params)
+        if r.status_code != 200:
+            continue
+        body = r.json()
+        for j in (body.get("data") or body).get("positions", []):
+            found.setdefault(str(j.get("id")), j)
+    out = []
+    for pid, j in list(found.items())[:details]:
+        locs = j.get("standardizedLocations") or j.get("locations") or [j.get("location", "")]
+        loc = "; ".join(str(x) for x in locs if x)
+        if not re.search(r"\b(?:US|USA|United States)\b|remote", loc, re.I):
+            continue
+        d = client.get(detail_url(pid))
+        info = d.json() if d.status_code == 200 else {}
+        info = info.get("data") or info
+        text = _text(info.get("jobDescription") or info.get("job_description") or "")
+        url = j.get("canonicalPositionUrl") or f"https://{host}/careers/job/{pid}"
+        out.append(_job("sites", company, j.get("name", ""), url, loc, text, str(j.get("postedTs") or j.get("t_create") or "")))
+    return out
+
+
+def microsoft_jobs(client: httpx.Client, queries: tuple[str, ...] = BIG_TECH_QUERIES, details: int = 120) -> list[dict]:
+    return _eightfold(client, "apply.careers.microsoft.com", "microsoft.com", "microsoft", queries, details, "/api/pcsx/search",
+                      lambda pid: f"https://apply.careers.microsoft.com/api/pcsx/position_details?position_id={pid}&domain=microsoft.com&hl=en")
+
+
+def netflix_jobs(client: httpx.Client, queries: tuple[str, ...] = BIG_TECH_QUERIES, details: int = 120) -> list[dict]:
+    return _eightfold(client, "explore.jobs.netflix.net", "netflix.com", "netflix", queries, details, "/api/apply/v2/jobs",
+                      lambda pid: f"https://explore.jobs.netflix.net/api/apply/v2/jobs/{pid}?domain=netflix.com")
+
+
+def apple_jobs(client: httpx.Client, queries: tuple[str, ...] = BIG_TECH_QUERIES, details: int = 120) -> list[dict]:
+    """Apple's U.S. openings from jobs.apple.com's own search (2026-12-01, the person: "find a lot of netflix, apple, and
+    tech roles"). The site hands out a token with its cookie first; each new role's qualifications are read once."""
+    base = "https://jobs.apple.com"
+    tok = client.get(f"{base}/api/v1/CSRFToken").headers.get("x-apple-csrf-token", "")
+    if not tok:
+        return []
+    head = {"x-apple-csrf-token": tok, "Origin": base, "Content-Type": "application/json"}
+    found: dict[str, dict] = {}
+    for q in queries:
+        for page in (1, 2):
+            r = client.post(f"{base}/api/v1/search", headers=head, json={
+                "query": q, "filters": {"locations": ["postLocation-USA"]}, "page": page, "locale": "en-us", "sort": "relevance",
+                # without the date formats the search answers with nothing at all
+                "format": {"longDate": "MMMM D, YYYY", "mediumDate": "MMM D, YYYY"}})
+            if r.status_code != 200:
+                break
+            hits = (r.json().get("res") or {}).get("searchResults") or []
+            for j in hits:
+                if j.get("type") == "PIPE" and j.get("managedPipelineRole"):  # standing retail pipelines, not a role
+                    continue
+                found.setdefault(str(j.get("positionId") or j.get("id")), j)
+            if len(hits) < 20:
+                break
+    out = []
+    # titles the search never keeps are not opened: Apple's site slows down when asked for every role's details
+    keep = [(pid, j) for pid, j in found.items() if not TITLE_NEVER.search(j.get("postingTitle") or "")]
+    for pid, j in keep[:details]:
+        try:
+            d = client.get(f"{base}/api/v1/jobDetails/{pid}", timeout=15)
+            info = (d.json().get("res") or {}) if d.status_code == 200 else {}
+        except (httpx.HTTPError, ValueError):
+            info = {}  # the search's own summary is still there
+        time.sleep(0.3)
+        locs = info.get("locations") or j.get("locations") or []
+        loc = "; ".join(", ".join(x for x in (l.get("city") or l.get("name"), l.get("stateProvince")) if x) for l in locs) or "United States"
+        text = "\n\n".join(_text(str(info.get(k) or j.get(k) or "")) for k in
+                            ("jobSummary", "description", "minimumQualifications", "preferredQualifications") if info.get(k) or j.get(k))
+        slug = j.get("transformedPostingTitle") or info.get("transformedPostingTitle") or "role"
+        url = f"{base}/en-us/details/{pid}/{slug}"
+        out.append(_job("sites", "apple", j.get("postingTitle", ""), url, loc, text,
+                        str(info.get("postDateInGMT") or j.get("postDateInGMT") or "")))
+    return out
+
+
 SITES: dict[str, Callable[[httpx.Client], list[dict]]] = {"google": google_careers, "bcg": bcg_careers,
-                                                         "newgrad_pm": newgrad_pm}
-SITE_NAMES = {"google": "Google", "bcg": "BCG"}
+                                                         "newgrad_pm": newgrad_pm, "amazon": amazon_jobs,
+                                                         "microsoft": microsoft_jobs, "netflix": netflix_jobs,
+                                                         "apple": apple_jobs}
+SITE_NAMES = {"google": "Google", "bcg": "BCG", "amazon": "Amazon", "microsoft": "Microsoft", "netflix": "Netflix",
+              "apple": "Apple"}
 
 
 # ----------------------------------------------------------------------------------------------- filtering and ranking
@@ -437,7 +592,30 @@ class Filter:
         return None
 
     def check(self, job: dict) -> str | None:
-        return self.check_title(job["title"], job.get("company", "")) or self.check_location(job["location"])
+        return self.check_title(job["title"], job.get("company", "")) or self.check_location(job["location"]) or \
+            ("application window closed" if window_closed(job.get("text", "")) else None)
+
+
+_END_DATE = re.compile(r"\b(?:end date|application deadline|apply by|applications? close[sd]?(?: on)?)\s*:?\s*"
+                       r"([A-Z][a-z]+\.? \d{1,2},? \d{4}|\d{1,2}/\d{1,2}/\d{4})", re.I)
+
+
+def window_closed(text: str, today: datetime | None = None) -> bool:
+    """A posting that names the last day to apply, when that day has passed (2026-11-23: Workday keeps campus roles
+    listed after their "End Date: October 16, 2026"; Adobe, Guidehouse)."""
+    m = _END_DATE.search(text or "")
+    if not m:
+        return False
+    raw = m.group(1).replace(".", "").replace(",", "")
+    for fmt in ("%B %d %Y", "%b %d %Y", "%m/%d/%Y"):
+        try:
+            end = datetime.strptime(raw, fmt)
+            break
+        except ValueError:
+            continue
+    else:
+        return False
+    return end.date() < (today or datetime.now()).date()
 
 
 def enrich(job: dict) -> dict:
@@ -581,6 +759,10 @@ def run_search(prefs: Prefs, store: SearchStore, resume_text: str, progress: Cal
                 return ashby(client, name)
             if kind == "sites":
                 return SITES[name](client)
+            if kind == "workable":
+                return workable(client, name, flt.title_ok)
+            if kind == "jazzhr":
+                return jazzhr(client, name, flt.title_ok)
             m = _WORKDAY.match(name)
             tenant = m.group(1) if m else ""
             return workday(client, name, lambda t: flt.title_ok(t, tenant))
@@ -842,7 +1024,9 @@ def company_name(rec: dict) -> str:
                "cvshealth": "CVS Health", "homedepot": "The Home Depot", "lplfinancial": "LPL Financial",
                "motorolasolutions": "Motorola Solutions", "amat": "Applied Materials", "guidehouse": "Guidehouse",
                "abnormalsecurity": "Abnormal Security", "thenewyorktimes": "The New York Times", "ebay": "eBay",
-               "paypal": "PayPal", "ideo": "IDEO", "rga": "R/GA", "zscaler": "Zscaler", "thoughtworks": "Thoughtworks"}
+               "paypal": "PayPal", "ideo": "IDEO", "rga": "R/GA", "zscaler": "Zscaler", "thoughtworks": "Thoughtworks",
+               "eu:altmansolonuslp": "Altman Solon", "bgbxconsulting": "BGBx",
+               "pathstone-partners": "Pathstone Partners", "bluematterconsulting": "Blue Matter"}
     c = rec.get("company", "")
     return special.get(c, c.replace("-", " ").replace("_", " ").title())
 
@@ -861,8 +1045,13 @@ def job_key(url: str) -> str:
         return "id:" + m[1]
     if (m := re.search(r"([\w-]+)\.csod\.com/.*?/requisition/(\d+)", url)):  # Cornerstone: posting and its application
         return f"csod:{m[1].lower()}:{m[2]}"
+    if (m := re.search(r"([\w-]+)\.applytojob\.com/apply/(\w{6,})", url)):
+        # JazzHR: every posting lives under "/apply/<id>/<Title>"; cutting at "/apply" made all of a firm's roles one
+        # job (2026-11-22, Blue Matter)
+        return f"jazz:{m[1].lower()}:{m[2]}"
     u = urlparse(url)
-    path = re.sub(r"/(?:apply|application|applyManually)(?:/.*)?$", "", u.path.rstrip("/"))  # the form under a posting
+    # the form under a posting (".../job/123/apply"); a path that starts with "/apply" is the posting itself
+    path = re.sub(r"(?<=.)/(?:apply|application|applyManually)(?:/.*)?$", "", u.path.rstrip("/"))
     if u.fragment.startswith("/"):
         # a page that routes after "#" (12twenty school boards: ".../jobPostings#/jobPostings/3500.../application"):
         # the posting is in the fragment; without it every posting there looked like the same job (2026-10-13)

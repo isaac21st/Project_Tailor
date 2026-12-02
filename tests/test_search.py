@@ -311,7 +311,7 @@ class SiteFeedTests(unittest.TestCase):
 
     def test_old_prefs_get_the_new_feed_and_bad_names_are_dropped(self):
         p = Prefs(companies={"greenhouse": ["acme"], "workday": []}).validated()
-        self.assertEqual(p.companies["sites"], ["google", "bcg", "newgrad_pm"])
+        self.assertEqual(p.companies["sites"], ["google", "bcg", "newgrad_pm", "amazon", "microsoft", "netflix"])
         p = Prefs(companies={"sites": ["google", "evil"]}).validated()
         self.assertEqual(p.companies["sites"], ["google"])
 
@@ -453,6 +453,23 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(len(self.c.get("/api/search/results?show=saved", headers=H).json()["rows"]), 1)
         self.assertEqual(self.c.post("/api/search/results/nope/save", json={}, headers=H).status_code, 404)
 
+    def test_a_role_known_only_by_name_is_saved_with_its_posting(self):
+        # the public new-grad list names a role in one line ("New grad role at ID.me.", 2026-11-23): the Desk gets the
+        # posting itself from its board, so it can be scored and tailored
+        from unittest import mock
+
+        store = SearchStore(self.settings.data_dir)
+        rec = {"id": "r1", "source": "newgrad", "company": "Acme", "title": "Associate Product Manager New Grad",
+               "url": "https://job-boards.greenhouse.io/acme/jobs/1", "location": "New York, NY", "text": "New grad role at Acme."}
+        with store.lock:
+            data = store.load()
+            data["results"]["r1"] = rec
+            store.save(data)
+        full = "Location: New York, NY\n\nResponsibilities: own the roadmap. " + "Qualifications: product sense. " * 60
+        with mock.patch("tailor.server.desk.greenhouse_meta", return_value={"text": full}):
+            posting = self.c.post("/api/search/results/r1/save", json={"tailor": False}, headers=H).json()
+        self.assertIn("own the roadmap", self.c.get(f"/api/desk/postings/{posting['id']}", headers=H).json()["text"])
+
     def test_each_search_prepares_the_best_new_roles(self):
         import time
         from unittest import mock
@@ -529,3 +546,114 @@ class HashRouteKeyTests(unittest.TestCase):
         self.assertNotEqual(search.job_key(a), search.job_key(b))
         self.assertEqual(search.job_key(a), search.job_key(a + "/application?r=&p=false"))
         self.assertEqual(search.job_key("https://x.com/jobs/1#top"), search.job_key("https://x.com/jobs/1"))
+
+
+class BoutiqueBoardTests(unittest.TestCase):
+    """Small consulting firms post on Workable, JazzHR and Greenhouse's EU servers (2026-11-22: Pathstone Partners,
+    Blue Matter, Altman Solon). All faked: nothing reaches the internet."""
+
+    JAZZ = """<ul><li class="list-group-item">
+        <h3 class='list-group-item-heading'>
+            <a href="https://acmeconsulting.applytojob.com/apply/AbC123xYz9/Consultant">
+                Consultant                                    </a>
+        </h3>
+        <ul class='list-inline list-group-item-text'>
+            <li><i class='fa fa-map-marker'></i>New York, NY</li>
+            <li><i class='fa fa-sitemap'></i>Strategy Consulting</li>
+        </ul>
+    </li>
+    <li class="list-group-item"><h3 class='list-group-item-heading'>
+            <a href="https://acmeconsulting.applytojob.com/apply/ZzZ999yyY1/Accounts-Payable">Accounts Payable</a></h3>
+        <ul class='list-inline list-group-item-text'><li>Remote</li></ul></li></ul>"""
+
+    def client(self):
+        def handler(req: httpx.Request) -> httpx.Response:
+            u = str(req.url)
+            if u == "https://apply.workable.com/api/v1/widget/accounts/acme-partners":
+                return httpx.Response(200, json={"jobs": [{"title": "Associate", "shortcode": "AB12CD34EF", "city": "Chicago",
+                                                           "state": "Illinois", "country": "United States"}]})
+            if u == "https://apply.workable.com/api/v2/accounts/acme-partners/jobs/AB12CD34EF":
+                return httpx.Response(200, json={"title": "Associate", "description": "<p>Healthcare operations work.</p>",
+                                                 "requirements": "<ul><li>Strong Excel skills</li></ul>", "benefits": ""})
+            if u == "https://acmeconsulting.applytojob.com/apply":
+                return httpx.Response(200, text=self.JAZZ)
+            if u.startswith("https://acmeconsulting.applytojob.com/apply/AbC123xYz9"):
+                return httpx.Response(200, text='<div id="job-description"><p>Life sciences strategy work.</p></div><div id="resumator-x"></div>')
+            if u.startswith("https://boards.eu.greenhouse.io/v1/boards/acmeeu/jobs"):
+                return httpx.Response(200, json={"jobs": [{"title": "Consultant", "absolute_url": "https://acme.example/careers?gh_jid=5",
+                                                           "location": {"name": "Boston, MA"}, "content": "&lt;p&gt;TMT strategy&lt;/p&gt;"}]})
+            return httpx.Response(404)
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    def test_workable_lists_roles_with_their_text(self):
+        jobs = search.workable(self.client(), "acme-partners")
+        self.assertEqual([(j["title"], j["location"]) for j in jobs], [("Associate", "Chicago, Illinois, United States")])
+        self.assertIn("Strong Excel skills", jobs[0]["text"])
+        self.assertEqual(jobs[0]["url"], "https://apply.workable.com/acme-partners/j/AB12CD34EF/")
+
+    def test_jazzhr_reads_the_board_and_only_opens_kept_titles(self):
+        jobs = search.jazzhr(self.client(), "acmeconsulting", lambda t: "Consultant" in t)
+        self.assertEqual([(j["title"], j["location"]) for j in jobs], [("Consultant", "New York, NY")])  # the city, not the team
+        self.assertIn("Life sciences strategy", jobs[0]["text"])
+
+    def test_an_eu_greenhouse_board(self):
+        jobs = search.greenhouse(self.client(), "eu:acmeeu")
+        self.assertEqual([(j["title"], j["location"]) for j in jobs], [("Consultant", "Boston, MA")])
+        self.assertIn("eu:acmeeu", Prefs(companies={"greenhouse": ["eu:acmeeu"]}).validated().companies["greenhouse"])
+
+    def test_new_feeds_survive_saved_prefs(self):
+        p = Prefs(companies={"workable": ["acme-partners"], "jazzhr": ["AcmeConsulting"]}).validated()
+        self.assertEqual((p.companies["workable"], p.companies["jazzhr"]), (["acme-partners"], ["acmeconsulting"]))
+
+
+class JobKeyJazzTests(unittest.TestCase):
+    def test_each_jazzhr_posting_is_its_own_job(self):
+        from tailor.jobs.search import job_key
+
+        a = job_key("https://acme.applytojob.com/apply/RaM60FxFiB/Consultant")
+        b = job_key("https://acme.applytojob.com/apply/E4jPqN14ur/Consultant")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, job_key("https://acme.applytojob.com/apply/RaM60FxFiB/Consultant?source=x"))
+        self.assertEqual(job_key("https://x.example/jobs/9/apply"), job_key("https://x.example/jobs/9"))  # the form under a posting
+
+
+class BigTechFeedTests(unittest.TestCase):
+    """Amazon's and Eightfold's (Microsoft, Netflix) own careers searches, faked (2026-11-23)."""
+
+    def client(self):
+        def handler(req: httpx.Request) -> httpx.Response:
+            u = str(req.url)
+            if u.startswith("https://www.amazon.jobs/en/search.json"):
+                return httpx.Response(200, json={"jobs": [{"title": "Product Manager Technical (PMT) - 2027", "job_path": "/en/jobs/1/pmt",
+                    "normalized_location": "Seattle, Washington, USA", "description": "Own a roadmap.", "basic_qualifications": "MBA",
+                    "preferred_qualifications": "SQL", "posted_date": "November 1, 2026"}]})
+            if "/api/apply/v2/jobs/7" in u:
+                return httpx.Response(200, json={"job_description": "<p>Ship ads products.</p>"})
+            if "/api/apply/v2/jobs" in u:
+                return httpx.Response(200, json={"positions": [{"id": 7, "name": "Product Manager, Ads", "locations": ["New York,New York,United States of America"]},
+                                                               {"id": 8, "name": "Product Manager", "locations": ["Amsterdam,Netherlands"]}]})
+            return httpx.Response(404)
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    def test_amazon(self):
+        jobs = search.amazon_jobs(self.client(), queries=("mba",))
+        self.assertEqual([(j["title"], j["url"]) for j in jobs], [("Product Manager Technical (PMT) - 2027", "https://www.amazon.jobs/en/jobs/1/pmt")])
+        self.assertIn("SQL", jobs[0]["text"])
+        self.assertEqual(search.company_name(jobs[0]), "Amazon")
+
+    def test_netflix_keeps_us_roles_with_their_text(self):
+        jobs = search.netflix_jobs(self.client(), queries=("product manager",))
+        self.assertEqual([j["title"] for j in jobs], ["Product Manager, Ads"])
+        self.assertIn("Ship ads products", jobs[0]["text"])
+
+
+class ClosedWindowTests(unittest.TestCase):
+    def test_a_passed_end_date_is_closed(self):
+        from datetime import datetime
+
+        from tailor.jobs.search import window_closed
+        now = datetime(2026, 11, 23)
+        self.assertTrue(window_closed("Time Type: Full time\nEnd Date: October 16, 2026 (1 day left to apply)", now))
+        self.assertFalse(window_closed("End Date: December 5, 2026", now))
+        self.assertTrue(window_closed("Application deadline: 11/01/2026", now))
+        self.assertFalse(window_closed("Start date: July 19, 2027", now))  # a start date is not a deadline

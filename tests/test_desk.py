@@ -471,3 +471,27 @@ class CompanyNameTests(unittest.TestCase):
         self.assertEqual(company_from("https://job-boards.greenhouse.io/doordashusa/jobs/1"), "DoorDash")
         self.assertEqual(company_from("https://jobs.lever.co/chartis/1", "", "CHARTIS is hiring. Chartis consultants"), "Chartis")
 
+
+
+class PostingNameTests(unittest.TestCase):
+    """Names and pages that came out wrong when saving boutique firms' postings (2026-11-22)."""
+
+    def test_a_blocked_page_is_not_a_posting(self):
+        from tailor.server.desk import blocked_page
+
+        self.assertTrue(blocked_page("Sorry, you have been blocked\nYou are unable to access example.com", "Example"))
+        self.assertFalse(blocked_page("Consultant\nResponsibilities: ... " * 200, "Consultant"))
+
+    def test_a_page_title_wrapped_in_the_board_name(self):
+        from tailor.server.desk import clean_board_title
+
+        self.assertEqual(clean_board_title("Acme International Job Board - Operations Consultant (US) | Acme International Careers"),
+                         "Operations Consultant (US)")
+        self.assertEqual(clean_board_title("Product Manager - Growth"), "Product Manager - Growth")  # no board name: unchanged
+
+    def test_a_one_word_guess_spelled_as_the_posting_writes_it(self):
+        from tailor.server.desk import spaced_name
+
+        self.assertEqual(spaced_name("Bluematterconsulting", "Blue Matter is a global consulting firm"), "Blue Matter")
+        self.assertEqual(spaced_name("Healthadvances", "At Health Advances, we"), "Health Advances")
+        self.assertEqual(spaced_name("Stripe", "Stripe Inc builds"), "Stripe")
