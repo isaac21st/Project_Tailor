@@ -82,6 +82,19 @@ class FitTests(unittest.TestCase):
         f = self.fit("Healthcare Consultant", ["Active RN license and clinical workflow experience"])
         self.assertTrue(any("RN license" in r["text"] for r in f["missing"]))
 
+    def test_a_clinical_degree_among_alternatives_is_not_required(self):
+        # "Advanced degree (PhD, MD, MBA, or MS)" offers an MBA (2026-11-22, Blue Matter)
+        edu = lambda f: next(d for d in f["dimensions"] if d["name"] == "Education alignment")  # noqa: E731
+        f = self.fit("Healthcare Consultant", ["Advanced degree (PhD, MD, MBA, or MS) with 1+ years of consulting experience"])
+        self.assertGreaterEqual(edu(f)["score"], 90)
+        f = self.fit("Healthcare Consultant", ["MD or PharmD required"])
+        self.assertLessEqual(edu(f)["score"], 10)
+        f = self.fit("Healthcare Consultant", ["Undergraduate degree with two years of consulting experience",
+                                               "PhD with doctoral research in oncology"])  # a PhD is one path of two
+        self.assertGreaterEqual(edu(f)["score"], 90)
+        f = self.fit("Healthcare Consultant", ["PhD in a life science field"])
+        self.assertLessEqual(edu(f)["score"], 20)
+
     def test_coursework_is_labeled_academic(self):
         f = self.fit("Healthcare Consultant", ["Python data analysis of retail pricing in a business setting"])
         rows = f["strongest"] + f["missing"]

@@ -197,8 +197,8 @@ class NextStepTests(unittest.TestCase):
         self.assertEqual(go.count(".click()"), 1)
         self.assertLess(go.index("assertNextButton(btn)"), go.index("btn.click()"))
         # 2026-10-13: a required question stops the step; optional ones and drafts go on the review list for the end
-        for check in ("onReviewStep()", "result.requiredNeeds", "addToReview(result.review)", "pageErrors()", "autoNextCount >= 8",
-                      "steps >= 10", "cancelNext", "box.checked", "nextButton()"):
+        for check in ("onReviewStep()", "result.requiredNeeds", "addToReview(result.review)", "pageErrors()", "autoNextCount >= 15",
+                      "steps >= 15", "cancelNext", "box.checked", "nextButton()"):
             self.assertIn(check, go)
         self.assertLess(go.index("result.requiredNeeds"), go.index("btn.click()"))
         self.assertIn("12twenty", re.search(r"const NO_AUTO_NEXT = /(.*?)/;", self.code).group(1))  # Harbor Recruit: never stepped

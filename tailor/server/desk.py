@@ -32,7 +32,8 @@ from pydantic import BaseModel, Field
 
 from ..config import Settings, apply_environment
 from ..jobs import clean_job_text, extract_facts, load_job_text
-from ..resume.career import CareerProfile, path_for as career_path
+from ..resume.career import CareerProfile, load_career, path_for as career_path
+from . import plans
 
 PAGE = Path(__file__).with_name("desk.html")
 STAGES = ("saved", "applying", "applied", "skipped")
@@ -123,6 +124,13 @@ class PatchRequest(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     company: str | None = Field(default=None, max_length=120)
     notes: str | None = Field(default=None, max_length=2000)
+    # the job's plan (2026-12-01): role type (a career track id, "" = from the posting), goals, dates
+    track: str | None = Field(default=None, max_length=40)
+    resume_goal: str | None = Field(default=None, max_length=1000)
+    cover_goal: str | None = Field(default=None, max_length=1000)
+    deadline: str | None = Field(default=None, max_length=10)
+    follow_up: str | None = Field(default=None, max_length=10)
+    interviews: list[plans.Interview] | None = Field(default=None, max_length=20)
 
 
 class TailorAsk(BaseModel):
@@ -206,6 +214,23 @@ def greenhouse_form(url: str, settings, company: str = "") -> str | None:
     return None
 
 
+def greenhouse_own_form(url: str) -> str | None:
+    """A Greenhouse job link that sends visitors on to the company's own careers page (Keystone, Altman Solon,
+    2026-11-22: there the form sits in a frame below every other opening): Greenhouse's own copy of the form."""
+    u = urlparse(url or "")
+    m = re.match(r"/([\w-]+)/jobs/(\d+)", u.path)
+    if not ((u.hostname or "").endswith("greenhouse.io") and m and "embed" not in u.path):
+        return None
+    try:
+        r = httpx.get(url.split("#")[0], timeout=8, follow_redirects=True)
+    except httpx.HTTPError:
+        return None
+    if (r.url.host or "").endswith("greenhouse.io"):
+        return None  # the posting and its form are on Greenhouse already
+    host = "job-boards.eu.greenhouse.io" if ".eu." in (u.hostname or "") else "job-boards.greenhouse.io"
+    return f"https://{host}/embed/job_app?for={m.group(1)}&token={m.group(2)}"
+
+
 def greenhouse_meta(url: str) -> dict:
     """The real job title and employer for a Greenhouse link, from Greenhouse's public API: the printed page starts
     with a team blurb ("About the Team") and the URL only has the board's slug ("doordashusa")."""
@@ -214,17 +239,95 @@ def greenhouse_meta(url: str) -> dict:
     if not ((u.hostname or "").endswith("greenhouse.io") and m):
         return {}
     board, job = m.groups()
+    api = "https://boards.eu.greenhouse.io" if ".eu.greenhouse.io" in (u.hostname or "") else "https://boards-api.greenhouse.io"
     out = {}
     try:
-        r = httpx.get(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{job}", timeout=8)
+        r = httpx.get(f"{api}/v1/boards/{board}/jobs/{job}", timeout=8)
         if r.status_code == 200:
             out["title"] = (r.json().get("title") or "").strip()
-        r = httpx.get(f"https://boards-api.greenhouse.io/v1/boards/{board}", timeout=8)
+            # the posting alone: a company site that shows Greenhouse jobs prints its menus and every other opening
+            # around it (2026-11-22: Keystone, Altman Solon)
+            loc = ((r.json().get("location") or {}).get("name") or "").strip()  # the API's text leaves out where the job is
+            out["text"] = (f"Location: {loc}\n\n" if loc else "") + _html_text(r.json().get("content") or "")
+        r = httpx.get(f"{api}/v1/boards/{board}", timeout=8)
         if r.status_code == 200:  # "DoorDash USA" -> "DoorDash"
             out["company"] = re.sub(r",? (?:USA|US|Inc\.?|LLC)$", "", (r.json().get("name") or "").strip())
     except (httpx.HTTPError, ValueError):
         pass
     return {k: v for k, v in out.items() if v}
+
+
+def _html_text(h: str) -> str:
+    from ..jobs.search import _text
+
+    return _text(h)
+
+
+def workable_meta(url: str) -> dict:
+    """The real title and employer for a Workable link (apply.workable.com/<account>/j/<code>): its page is titled
+    "Description" and its site "Apply" (2026-11-22, Pathstone Partners)."""
+    u = urlparse(url or "")
+    m = re.match(r"/([\w-]+)/j/(\w+)", u.path)
+    if u.hostname != "apply.workable.com" or not m:
+        return {}
+    account, code = m.groups()
+    out = {}
+    try:
+        r = httpx.get(f"https://apply.workable.com/api/v2/accounts/{account}/jobs/{code}", timeout=8)
+        if r.status_code == 200:
+            body = r.json()
+            out["title"] = (body.get("title") or "").strip()
+            where = ", ".join(x for x in ((body.get("location") or {}).get(k) for k in ("city", "region", "country")) if x)
+            out["text"] = ((f"Location: {where}\n\n" if where else "") +
+                           "\n".join(_html_text(body.get(k) or "") for k in ("description", "requirements", "benefits")).strip())
+        r = httpx.get(f"https://apply.workable.com/api/v1/accounts/{account}", timeout=8)
+        if r.status_code == 200:
+            out["company"] = (r.json().get("name") or "").strip()
+    except (httpx.HTTPError, ValueError):
+        pass
+    return {k: v for k, v in out.items() if v}
+
+
+# a page that stopped the reader instead of showing the posting (Cloudflare and the like)
+_BLOCKED = re.compile(r"sorry, you have been blocked|attention required|access denied|verify you are (?:a )?human|"
+                      r"checking your browser|enable javascript and cookies to continue|request unsuccessful|"
+                      r"are you still with us|your session (?:has )?(?:expired|timed out)", re.I)  # Oracle's timeout page (Amex)
+
+
+def blocked_page(text: str, title: str = "") -> bool:
+    return bool(_BLOCKED.search(title or "") or (_BLOCKED.search((text or "")[:600]) and len(text or "") < 3000))
+
+
+def clean_board_title(title: str) -> str:
+    """"Carpedia International Job Board - Operations Consultant (US) | Carpedia International Careers" ->
+    "Operations Consultant (US)": a page title that wraps the role in the board's name."""
+    parts = [x.strip() for x in re.split(r"\s+[|\u2013\u2014-]\s+", title or "") if x.strip()]
+    if len(parts) < 2:
+        return title
+    board = re.compile(r"\b(?:job board|careers?|jobs|career page|apply)\b", re.I)
+    keep = [x for x in parts if not board.search(x)]
+    if len(keep) == len(parts):  # nothing names the board: "Product Manager - Growth" is the title
+        return title
+    return keep[0] if keep else title
+
+
+def spaced_name(slug: str, text: str) -> str:
+    """"bluematterconsulting" -> "Blue Matter" when the posting writes the name in words: a run of capitalized words
+    in the text that spells the start of the one-word guess."""
+    key = re.sub(r"[^a-z0-9]", "", (slug or "").lower())
+    if len(key) < 6 or " " in (slug or "").strip():
+        return slug
+    best = ""
+    for m in re.finditer(r"\b[A-Z][\w&]*(?:\s+[A-Z][\w&]*){1,3}\b", text or ""):
+        words = m.group(0).split()
+        for i in range(len(words) - 1):  # "At Health Advances": the name may start after the first word
+            for n in range(len(words), i + 1, -1):
+                cand = " ".join(words[i:n])
+                flat = re.sub(r"[^a-z0-9]", "", cand.lower())
+                if len(flat) >= 6 and key.startswith(flat) and len(cand) > len(best):
+                    best = cand
+                    break
+    return best or slug
 
 
 def spelled_as_posted(name: str, text: str) -> str:
@@ -239,7 +342,10 @@ def spelled_as_posted(name: str, text: str) -> str:
 
 def company_from(url: str, site: str = "", text: str = "") -> str:
     """A best guess at the employer, for the table only (the person can edit it)."""
-    return spelled_as_posted(_company_guess(url, site, text), text)
+    guess = _company_guess(url, site, text)
+    if site and re.search(r"\b(?:job board|careers?)\b", guess, re.I):  # "Carpedia International Job Board - ..."
+        guess = re.split(r"\s+(?:job board|careers?)\b", guess, flags=re.I)[0].strip() or guess
+    return spelled_as_posted(spaced_name(guess, text), text)
 
 
 def _board_name(slug: str) -> str:
@@ -269,6 +375,10 @@ def _company_guess(url: str, site: str = "", text: str = "") -> str:
         return host.split(".")[0].replace("-", " ").title()
     if "google.com" in host and "/careers" in u.path:
         return "Google"
+    for end, name in (("amazon.jobs", "Amazon"), ("jobs.netflix.net", "Netflix"), ("careers.microsoft.com", "Microsoft"),
+                      ("metacareers.com", "Meta"), ("jobs.apple.com", "Apple")):
+        if host == end or host.endswith("." + end):
+            return name  # big tech's own careers sites (2026-11-24: "Amazon Jobs", "Apply", "Careers at Netflix")
     if host:
         name = host.removeprefix("www.").removeprefix("careers.").removeprefix("jobs.").split(".")[0]
         name = re.sub(r"^lifeat(?=\w{3})", "", name)  # lifeattiktok.com
@@ -334,8 +444,9 @@ def flags_of(p: dict, today: date | None = None) -> list[dict]:
     """Short warnings for the table: {level: red|amber|blue, text}."""
     today = today or date.today()
     f, out = p.get("facts") or {}, []
-    if f.get("deadline"):
-        days = (date.fromisoformat(f["deadline"]) - today).days
+    deadline = plans.deadline_of(p)  # the person's date wins over the posting's
+    if deadline and p.get("stage") in ("saved", "applying", None):
+        days = (date.fromisoformat(deadline) - today).days
         if days < 0:
             out.append({"level": "red", "text": "deadline passed"})
         elif days <= 7:
@@ -352,7 +463,7 @@ def flags_of(p: dict, today: date | None = None) -> list[dict]:
         out.append({"level": "blue", "text": f"{f['onsite_days_min']} days on-site"})
     if len(p.get("text", "")) < 800:
         out.append({"level": "amber", "text": "little posting text found"})
-    return out
+    return out + plans.plan_flags(p, today)
 
 
 # ----------------------------------------------------------------------------------------------- storage
@@ -391,6 +502,11 @@ def _summary(p: dict) -> dict:
     out["chars"] = len(p.get("text", ""))
     out["flags"] = flags_of(p)
     out["outcome"] = outcome_of(p)
+    out["dates"] = plans.dates_of(p)
+    out["deadline"] = plans.deadline_of(p)
+    for k in ("track", "resume_goal", "cover_goal"):
+        out.setdefault(k, "")
+    out.setdefault("events", [])
     return out
 
 
@@ -401,6 +517,7 @@ def _new(text: str, *, url: str = "", title: str = "", company: str = "", source
         "url": url, "file": file, "title": (title or _title_from_text(text)).strip()[:200],
         "company": (company or company_from(url, text=text)).strip()[:120], "text": text, "facts": facts_of(text),
         "stage": "saved", "status": "new", "result": None, "instruction": "", "notes": "",
+        "track": "", "resume_goal": "", "cover_goal": "", "dates": {}, "events": [{"at": datetime.now().isoformat(timespec="seconds"), "what": "saved"}],
     }
 
 
@@ -547,24 +664,28 @@ def add_posting_record(store: "DeskStore", text: str, *, url: str = "", title: s
     return _summary(p)
 
 
-def tailor_desk_posting(store: "DeskStore", run_tailor, pid: str, instruction: str = "") -> dict:
-    """Tailor the resume to one Desk posting (the same truth-checked path the extension uses) and keep the result."""
+def tailor_desk_posting(store: "DeskStore", run_tailor, pid: str, instruction: str = "", goals: dict | None = None) -> dict:
+    """Tailor the resume to one Desk posting (the same truth-checked path the extension uses) and keep the result.
+    `goals`: the job's plan (plans.goals_for): its resume goal steers when nothing is typed, its role type always."""
     p = store.find(store.load(), pid)
+    goals = goals or {}
     res = run_tailor(SimpleNamespace(url=p.get("url") or f"desk:{p['file'] or pid}", title=p["title"],
-                                     page_text=p["text"], instruction=instruction))
+                                     page_text=p["text"], instruction=instruction or goals.get("resume", ""),
+                                     track=goals.get("track", ""), typed=bool(instruction.strip())))
     with store.lock:
         items = store.load()
         p = store.find(items, pid)
         p["result"] = res.model_dump()
         p["instruction"] = instruction
         p["status"] = "tailored" if res.applied else "not tailored"
+        plans.log_event(p, "resume tailored" if res.applied else "resume not tailored")
         store.save(items)
     return _summary(p)
 
 
 # ----------------------------------------------------------------------------------------------- routes
 
-MY_INFO = ("address", "city", "state", "postal_code", "country", "phone_type", "how_heard", "available_start", "preferred_name",
+MY_INFO = ("address", "address2", "city", "state", "postal_code", "country", "phone_type", "how_heard", "available_start", "preferred_name",
            "github_url", "gpa", "high_school_year", "languages", "interviewed_at", "relatives_at", "government_official",
            "conflict_of_interest")
 
@@ -575,6 +696,7 @@ class CareerText(BaseModel):
 
 class MyInfo(BaseModel):
     address: str = Field(default="", max_length=200)
+    address2: str = Field(default="", max_length=100)
     city: str = Field(default="", max_length=100)
     state: str = Field(default="", max_length=100)
     postal_code: str = Field(default="", max_length=20)
@@ -698,13 +820,45 @@ def register_desk(app: FastAPI, settings: Settings, require_token, run_tailor, b
         return {"started": bool(ai_fill())}
 
     @app.get("/api/desk/postings", dependencies=auth)
-    def list_postings() -> list[dict]:
-        return [_summary(p) for p in store.load()]
+    def list_postings(track: str = "", stage: str = "") -> list[dict]:
+        """Every posting, or only one role type (track id) and/or one stage."""
+        career, goals = _career(), plans.load_track_goals(settings.data_dir)
+        out = [_planned(p, career, goals) for p in store.load() if not stage or p.get("stage") == stage]
+        return [p for p in out if not track or p["role_type"]["id"] == track]
 
     @app.get("/api/desk/postings/{pid}", dependencies=auth)
     def get_posting(pid: str) -> dict:
         p = store.find(store.load(), pid)
-        return dict(_summary(p), text=p["text"])
+        return dict(_planned(p), text=p["text"])
+
+    @app.get("/api/desk/tracks", dependencies=auth)
+    def list_tracks() -> list[dict]:
+        """The role types (career tracks), each with its default goals and how many jobs of each stage it has."""
+        career, goals = _career(), plans.load_track_goals(settings.data_dir)
+        items = [_planned(p, career, goals) for p in store.load()]
+        out = []
+        for t in plans.tracks_of(career):
+            mine = [p for p in items if p["role_type"]["id"] == t.id]
+            out.append({"id": t.id, "name": t.name, "positioning": getattr(t, "positioning", ""),
+                        "resume_goal": goals.get(t.id, {}).get("resume_goal", ""),
+                        "cover_goal": goals.get(t.id, {}).get("cover_goal", ""),
+                        "jobs": len(mine), "by_stage": {st: sum(p.get("stage") == st for p in mine) for st in STAGES}})
+        return out
+
+    @app.put("/api/desk/tracks/{tid}/goals", dependencies=auth)
+    def put_track_goals(tid: str, body: plans.TrackGoals) -> dict:
+        """Default resume and cover-letter goals for every job of this role type (a job's own goal wins)."""
+        if tid not in {t.id for t in plans.tracks_of(_career())}:
+            raise HTTPException(status_code=404, detail="no such role type")
+        goals = plans.load_track_goals(settings.data_dir)
+        goals[tid] = {"resume_goal": plans.clean_goal(body.resume_goal), "cover_goal": plans.clean_goal(body.cover_goal)}
+        plans.save_track_goals(settings.data_dir, goals)
+        return {"id": tid, **goals[tid]}
+
+    @app.get("/api/desk/upcoming", dependencies=auth)
+    def get_upcoming(days: int = 21) -> list[dict]:
+        """Deadlines, follow-ups and interviews in the next `days` days, and anything overdue."""
+        return plans.upcoming(store.load(), days=max(1, min(days, 365)))
 
     @app.post("/api/desk/postings", dependencies=auth)
     def add_posting(req: AddRequest) -> dict:
@@ -726,11 +880,18 @@ def register_desk(app: FastAPI, settings: Settings, require_token, run_tailor, b
                 except Exception as e:
                     raise HTTPException(status_code=502, detail=f"could not open the link ({type(e).__name__})")
             text, title, site = got.get("text", ""), title or got.get("title", ""), got.get("site", "")
+        if blocked_page(text, title):
+            raise HTTPException(status_code=422, detail="the site stopped the reader: open the posting in Chrome and "
+                                                        "save it with Tailor Assist, or paste its text")
         if len(text.strip()) < 200:
             raise HTTPException(status_code=422, detail="no posting text found there")
         source = req.source if req.source in {"link", "extension", "text"} else "link"
-        gh = greenhouse_meta(url)
-        return add_posting_record(store, text, url=url, title=req.title or gh.get("title") or title,
+        gh = greenhouse_meta(url) or workable_meta(url)
+        if re.fullmatch(r"(?i)\s*(?:basic qualifications|single position|apply|description|job details?|careers?)\s*", title or ""):
+            title = _title_from_text(text)  # a section heading read as the title (Amazon, Microsoft, 2026-11-24)
+        if len(gh.get("text", "")) >= 500 and source != "text":  # the board's own copy of the posting, without the page around it
+            text = gh["text"]
+        return add_posting_record(store, text, url=url, title=req.title or gh.get("title") or clean_board_title(title),
                                   company=gh.get("company") or company_from(url, site, text), source=source)
 
     @app.post("/api/desk/postings/pdf", dependencies=auth)
@@ -769,18 +930,87 @@ def register_desk(app: FastAPI, settings: Settings, require_token, run_tailor, b
                     raise HTTPException(status_code=422, detail=f"stage must be one of {', '.join(STAGES)}")
                 if req.stage == "applied" and p.get("stage") != "applied":
                     p["applied_at"] = datetime.now().isoformat(timespec="seconds")
+                    plans.on_applied(p)
+                elif req.stage != p.get("stage"):
+                    plans.log_event(p, f"stage: {req.stage}")
                 p["stage"] = req.stage
             if req.outcome is not None:
                 if req.outcome not in OUTCOMES:
                     raise HTTPException(status_code=422, detail=f"outcome must be one of {', '.join(o or 'blank' for o in OUTCOMES)}")
+                if req.outcome != p.get("outcome", ""):
+                    plans.log_event(p, f"outcome: {req.outcome or 'none yet'}")
                 p["outcome"] = req.outcome
             for k in ("title", "company", "notes", "letter"):
                 if getattr(req, k) is not None:
                     p[k] = getattr(req, k).strip()
+            _apply_plan(p, req)
             store.save(items)
             if req.stage is not None:
                 _update_tracker(items)
-        return _summary(p)
+        return _planned(p)
+
+    career_cache: dict = {}
+
+    def _career():
+        """The career profile, read again only when its file changes (the Desk lists every posting at once)."""
+        path = career_path(settings)
+        stamp = path.stat().st_mtime if path.exists() else 0
+        if career_cache.get("stamp") != stamp:
+            try:
+                career_cache.update(stamp=stamp, career=load_career(settings), roles={})
+            except Exception:
+                career_cache.update(stamp=stamp, career=None, roles={})
+        return career_cache["career"]
+
+    def _role_type(p: dict, career) -> dict:
+        """plans.role_type, remembered per posting: reading every posting's text on each listing took 17 s (165 jobs)."""
+        if p.get("track"):
+            return plans.role_type(p, career)
+        key = (p["id"], p.get("title", ""), len(p.get("text") or ""))
+        roles = career_cache.setdefault("roles", {})
+        if key not in roles:
+            roles[key] = plans.role_type(p, career)
+        return roles[key]
+
+    def _apply_plan(p: dict, req: PatchRequest) -> None:
+        """The job's plan from a PATCH: refused whole if a value is wrong (an unknown role type, a date that is not one)."""
+        if req.track is not None:
+            ids = {t.id for t in plans.tracks_of(_career())}
+            if req.track and req.track not in ids:
+                raise HTTPException(status_code=422, detail=f"role type must be one of {', '.join(sorted(ids)) or 'none (no career tracks)'}, or blank")
+            if req.track != p.get("track", ""):
+                plans.log_event(p, f"role type: {req.track or 'from the posting'}")
+            p["track"] = req.track
+        for kind in ("resume_goal", "cover_goal"):
+            val = getattr(req, kind)
+            if val is not None:
+                val = plans.clean_goal(val)
+                if val != p.get(kind, ""):
+                    plans.log_event(p, f"{kind.replace('_', ' ')} {'set' if val else 'cleared'}")
+                p[kind] = val
+        d = p.setdefault("dates", {})
+        try:
+            for kind in ("deadline", "follow_up"):
+                val = getattr(req, kind)
+                if val is not None:
+                    d[kind] = plans.iso_day(val, kind.replace("_", "-"))
+            if req.interviews is not None:
+                ivs = [dict(iv.model_dump(), date=plans.iso_day(iv.date, "interview date")) for iv in req.interviews]
+                if len(ivs) > len(d.get("interviews") or []):
+                    plans.log_event(p, "interview added")
+                d["interviews"] = sorted(ivs, key=lambda iv: (iv["date"], iv.get("time", "")))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+
+    def _planned(p: dict, career=None, track_goals: dict | None = None) -> dict:
+        """A posting with its role type and the goals tailoring follows (for the Desk and the API)."""
+        out = _summary(p)
+        career = career if career is not None else _career()
+        g = plans.goals_for(p, career, track_goals if track_goals is not None else plans.load_track_goals(settings.data_dir),
+                            role=_role_type(p, career))
+        out["role_type"] = g["role_type"]
+        out["goals"] = {k: g[k] for k in ("resume", "resume_from", "cover", "cover_from")}
+        return out
 
     overrides_path = settings.profile_dir / "profile_overrides.json"
 
@@ -869,9 +1099,13 @@ def register_desk(app: FastAPI, settings: Settings, require_token, run_tailor, b
             url = url.split("?")[0].rstrip("/") + "/apply"  # Lever's form is on its own page
         elif u.hostname == "jobs.ashbyhq.com" and not u.path.rstrip("/").endswith("/application"):
             url = url.split("?")[0].rstrip("/") + "/application"  # Ashby's too (Uncountable, 2026-11-03: Overview opened)
+        elif (u.hostname or "").endswith(".applytojobs.ca") and re.fullmatch(r"/[\w-]+/\d+/?", u.path):
+            url = url.split("?")[0].rstrip("/") + "/apply"  # this board's form is on its own page (Carpedia, 2026-11-22)
         elif (u.hostname or "").endswith((".myworkdayjobs.com", ".myworkdaysite.com")) and "/job/" in u.path and "/apply" not in u.path:
             url = url.split("?")[0].rstrip("/") + "/apply/applyManually"  # Workday: past its "how do you want to apply?"
         if (form := greenhouse_form(url, settings, p.get("company") or "")):
+            url = form
+        elif (form := greenhouse_own_form(url)):
             url = form
         return url.split("#")[0]
 
@@ -973,6 +1207,8 @@ def register_desk(app: FastAPI, settings: Settings, require_token, run_tailor, b
             already = p.get("stage") == "applied"
             p["stage"] = "applied"
             p.setdefault("applied_at", datetime.now().isoformat(timespec="seconds"))
+            if not already:
+                plans.on_applied(p)
             if req.resume_id or "sent_resume" not in p:
                 # the version the form actually got, and its keyword match (the tracker's Resume column)
                 p["sent_resume"] = req.resume_id
@@ -996,6 +1232,7 @@ def register_desk(app: FastAPI, settings: Settings, require_token, run_tailor, b
             for p in hits:
                 p["stage"] = "applied"
                 p.setdefault("applied_at", datetime.now().isoformat(timespec="seconds"))
+                plans.on_applied(p)
             if hits:
                 store.save(items)
                 _update_tracker(items)
@@ -1021,4 +1258,7 @@ def register_desk(app: FastAPI, settings: Settings, require_token, run_tailor, b
 
     @app.post("/api/desk/postings/{pid}/tailor", dependencies=auth)
     def tailor_posting(pid: str, ask: TailorAsk) -> dict:
-        return tailor_desk_posting(store, run_tailor, pid, ask.instruction)
+        p = store.find(store.load(), pid)
+        goals = plans.goals_for(p, _career(), plans.load_track_goals(settings.data_dir))
+        tailor_desk_posting(store, run_tailor, pid, ask.instruction, goals)
+        return _planned(store.find(store.load(), pid))

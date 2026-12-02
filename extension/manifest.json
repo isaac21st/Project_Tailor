@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tailor Assist",
-  "version": "0.11.11242",
+  "version": "0.11.24706",
   "description": "Fills job applications from your own profile and drafts free-text answers with a local model. Submits only if you turn on Submit for me.",
   "minimum_chrome_version": "116",
   "icons": {
@@ -54,6 +54,7 @@
         "https://*.recruitee.com/*",
         "https://*.teamtailor.com/*",
         "https://*.applytojob.com/*",
+        "https://*.applytojobs.ca/*",
         "https://*.breezy.hr/*",
         "https://ats.rippling.com/*",
         "https://*.avature.net/*",
@@ -62,7 +63,12 @@
         "https://workforcenow.adp.com/*",
         "https://myjobs.adp.com/*",
         "https://*.dayforcehcm.com/*",
-        "https://*.pinpointhq.com/*"
+        "https://*.pinpointhq.com/*",
+        "https://*.amazon.jobs/*",
+        "https://explore.jobs.netflix.net/*",
+        "https://*.careers.microsoft.com/*",
+        "https://jobs.lenovo.com/*",
+        "https://careers.ibm.com/*"
       ],
       "js": [
         "content.js"

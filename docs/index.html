@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project Tailor</title>
+<meta name="description" content="A free job-application assistant that runs on your own computer: tailored resumes, form filling in your own browser, role search and referral help. You click Submit.">
+<style>
+  :root {
+    --bg: #fbfaf7; --surface: #ffffff; --ink: #1d1f23; --muted: #5d636e; --line: #e4e1da;
+    --accent: #2f5d50; --accent-ink: #ffffff; --soft: #eef4f1; --code: #f3f1ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141517; --surface: #1c1e21; --ink: #ecebe8; --muted: #a3a7ae; --line: #2e3136;
+      --accent: #7fbfa9; --accent-ink: #10201b; --soft: #1d2a26; --code: #23262a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 0 16px; }
+  header { padding: 56px 0 32px; }
+  .tag { display: inline-block; font-size: 13px; color: var(--accent); background: var(--soft);
+         padding: 3px 10px; border-radius: 99px; margin-bottom: 14px; }
+  h1 { font-size: clamp(32px, 6vw, 48px); line-height: 1.1; margin: 0 0 14px; letter-spacing: -0.02em; }
+  .lede { font-size: 19px; color: var(--muted); max-width: 640px; margin: 0 0 26px; }
+  .btns { display: flex; flex-wrap: wrap; gap: 10px; }
+  .btn { display: inline-block; padding: 11px 18px; border-radius: 8px; text-decoration: none; font-weight: 600;
+         border: 1px solid var(--line); color: var(--ink); background: var(--surface); }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  section { padding: 28px 0; border-top: 1px solid var(--line); }
+  h2 { font-size: 22px; margin: 0 0 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  .card h3 { font-size: 16px; margin: 0 0 6px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  ol { padding-left: 22px; } li { margin: 6px 0; }
+  code { background: var(--code); padding: 1px 6px; border-radius: 4px; font-size: 14px; }
+  pre { background: var(--code); padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 14px; }
+  .note { background: var(--soft); border-radius: 10px; padding: 14px 18px; }
+  a { color: var(--accent); }
+  footer { padding: 30px 0 50px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span class="tag">Free and open source</span>
+    <h1>Project Tailor</h1>
+    <p class="lede">A job-application assistant that runs on your own computer. It tailors a one-page resume to each
+      posting, fills application forms in your own browser, finds roles that fit you, and keeps track of every job.
+      You review each application and click Submit yourself.</p>
+    <div class="btns">
+      <a class="btn primary" href="https://github.com/isaac21st/Project_Tailor/releases/latest">Download the extension</a>
+      <a class="btn" href="https://github.com/isaac21st/Project_Tailor">Get the code</a>
+      <a class="btn" href="#setup">Set up</a>
+    </div>
+  </header>
+
+  <section>
+    <h2>What it does</h2>
+    <div class="grid">
+      <div class="card"><h3>Tailor Desk</h3><p>Save postings from a link, a PDF or the job page. See deadlines and
+        requirements, and get a tailored resume and cover letter for each job.</p></div>
+      <div class="card"><h3>Job plans</h3><p>Sort jobs by role type, set resume and cover letter goals per job or per
+        role type, and track deadlines, follow-ups and interviews.</p></div>
+      <div class="card"><h3>Tailor Assist</h3><p>A Chrome extension that fills Greenhouse, Lever, Ashby, Workday and
+        other forms from your profile, steps through multi-page forms, and stops before Submit. Pause it or choose what
+        it fills.</p></div>
+      <div class="card"><h3>Find roles</h3><p>Searches companies' public job boards every morning and ranks what fits
+        your resume, places and years of experience.</p></div>
+      <div class="card"><h3>Tailor Network</h3><p>For each company, finds alumni and past coworkers to ask for a
+        referral and drafts the message. You send every message yourself.</p></div>
+      <div class="card"><h3>Truthful by design</h3><p>Tailoring only rewords what is already on your resume.
+        Sensitive questions are answered only from answers you saved.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Your data stays on your computer</h2>
+    <p class="note">The code and your data live apart. Your resume, answers, postings and contacts stay in a data
+      folder on your machine. The server listens on <code>127.0.0.1</code> only and needs a token, and drafting uses a
+      local model through Ollama. Nothing is uploaded, and there is no account to make.</p>
+  </section>
+
+  <section id="setup">
+    <h2>Set up</h2>
+    <ol>
+      <li>Install Python 3.12 or 3.13 and Chrome, then get the code:
+        <pre>git clone https://github.com/isaac21st/Project_Tailor.git</pre></li>
+      <li>Run the setup script: <code>bash scripts/setup_mac.sh</code> on a Mac, or
+        <code>scripts\setup_windows.ps1</code> on Windows.</li>
+      <li>Make your profile from your resume:
+        <code>python scripts/new_profile.py --resume my_resume.pdf</code></li>
+      <li>Optional, for drafted answers and cover letters: install <a href="https://ollama.com">Ollama</a> and run
+        <code>ollama pull qwen3:8b</code>.</li>
+      <li>Start the server (<code>bash scripts/autostart.sh install</code> keeps it running at login).</li>
+      <li>Download <code>tailor-assist.zip</code> from the
+        <a href="https://github.com/isaac21st/Project_Tailor/releases/latest">latest release</a> and unzip it. In
+        Chrome open <code>chrome://extensions</code>, turn on Developer mode, choose <b>Load unpacked</b> and pick the
+        unzipped folder. Paste the token from <code>server_token.txt</code> into the extension's Options.</li>
+      <li>Open <code>http://127.0.0.1:8765/desk</code> and start saving jobs.</li>
+    </ol>
+    <p>The full guide, including Windows details and Workday tips, is in the
+      <a href="https://github.com/isaac21st/Project_Tailor#readme">README</a>.</p>
+  </section>
+
+  <footer>Project Tailor is free to use and change. It never signs in, makes accounts or submits for you.</footer>
+</div>
+</body>
+</html>

@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 from tailor.config import load_settings  # noqa: E402
 
 ALLOW = ["tailor", "extension", "tests", "scripts", "examples", "config.example.toml", "requirements.txt",
-         "README.md", "PREFERENCES.md", ".gitignore", ".gitattributes", "LICENSE"]
+         "README.md", "PREFERENCES.md", "docs", ".gitignore", ".gitattributes", "LICENSE"]
 SKIP_PARTS = {"__pycache__", ".DS_Store", ".pytest_cache"}
 SKIP_SUFFIXES = {".pyc", ".pdf", ".zip"}
 TEXT_SUFFIXES = {".py", ".js", ".html", ".css", ".json", ".md", ".toml", ".txt", ".sh", ".svg", ".gitignore", ""}

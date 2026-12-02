@@ -1369,3 +1369,125 @@ class AccommodationWordingTests(unittest.TestCase):
         yn = [FieldOption(value="Yes", label="Yes"), FieldOption(value="No", label="No")]
         q = f("Will you be able to work from the office at least 3 days per week, with or without a reasonable accommodation?", type="radio", options=yn)
         self.assertEqual(plan_field(q, PROFILE, standing={"in_person_max_percent": 100}).value, "Yes")
+
+
+class WritingPromptTests(unittest.TestCase):
+    def test_a_question_to_write_about_is_not_a_profile_fact(self):
+        from tailor.fill.mapper import _shows_experience, resolve_key
+
+        q = "Please briefly describe a software application, website, or technical project you've built or contributed to"
+        self.assertIsNone(resolve_key(FormField(id="x", label=q, type="textarea")))  # not the portfolio link (Bask Health)
+        self.assertEqual(resolve_key(FormField(id="x", label="Portfolio website", type="text")), "website")
+
+    def test_experience_questions_the_resume_answers(self):
+        from tailor.fill.mapper import _shows_experience
+
+        p = Profile(first_name="A", last_name="B", email="a@b.c", phone="1", skills=["Excel, SQL, Python", "Figma"])
+        self.assertEqual(_shows_experience("Do you have hands-on coding experience through coursework or projects?", p), "Yes")
+        self.assertEqual(_shows_experience("Do you have experience with Figma?", p), "Yes")
+        self.assertIsNone(_shows_experience("Do you have experience with Salesforce?", p))  # never a No: the person says
+
+
+class WillingnessQuestionTests(unittest.TestCase):
+    """What the person is willing to do is theirs to say (Palantir, 2026-11-24)."""
+
+    def test_travel_relocation_and_timing_are_not_drafted(self):
+        from tailor.fill.answers import BEYOND_RESUME
+
+        for q in ("Are you supportive of the travel % advertised on the role posting?",
+                  "Do you currently reside in the location of the role you are applying to?",
+                  "Are you actively interviewing? If so, please share what stage you are in"):
+            self.assertTrue(BEYOND_RESUME.search(q), q)
+        self.assertFalse(BEYOND_RESUME.search("Why do you want to work at Palantir?"))
+
+    def test_a_yes_no_about_the_pay_range_gets_no_figure(self):
+        from tailor.fill.mapper import _pay_for
+
+        self.assertIsNone(_pay_for(FormField(id="x", label="Are you comfortable with the compensation range advertised?",
+                                             type="textarea"), "$30 per hour"))
+        self.assertEqual(_pay_for(FormField(id="x", label="What are your salary expectations?", type="text"), "$30 per hour"),
+                         "$30 per hour")
+
+
+class GuessNoTests(unittest.TestCase):
+    """The person's rule (2026-11-24): a choice question nothing answers gets "No"; never a signature or a typed answer."""
+
+    def test_unanswered_choice_questions_get_no(self):
+        yn = [FieldOption(value="Yes", label="Yes"), FieldOption(value="No", label="No")]
+        p = Profile(first_name="Jane", last_name="Doe", email="j@x.io", phone="1")
+        st = {"guess_unanswered": "No"}
+        a = plan_field(FormField(id="q", label="Is your current employer a customer of Acme?", type="radio", options=yn, required=True), p, {}, standing=st)
+        self.assertEqual((a.kind, a.value), ("select", "No"))
+        a = plan_field(FormField(id="q", label="Are you a citizen of a sanctioned country?", type="combobox", required=True), p, {}, standing=st)
+        self.assertEqual((a.kind, a.value), ("combobox", "No"))
+        a = plan_field(FormField(id="q", label="Name (Signature Field):", type="text", required=True), p, {}, standing=st)
+        self.assertEqual(a.kind, "needs_you")
+        a = plan_field(FormField(id="q", label="Is your current employer a customer of Acme?", type="radio", options=yn, required=True), p, {}, standing={})
+        self.assertEqual(a.kind, "needs_you")  # without the rule, the person answers
+
+
+class SiteFilledAddressTests(unittest.TestCase):
+    """What a site filled in itself (Lenovo, 2026-11-24): a doubled street is replaced; a different city is shown to the
+    person, never kept silently."""
+
+    def test_doubled_address_and_other_city(self):
+        p = Profile(first_name="Jane", last_name="Doe", email="j@x.io", phone="1", address="12 Elm St", city="Riverton",
+                    state="Ohio", postal_code="44000")
+        fs = [FormField(id="a", label="Address *", type="text", value="12 Elm St, 12 Elm St"),
+              FormField(id="c", label="City *", type="text", value="Springfield"),
+              FormField(id="z", label="Zip code *", type="text", value="44000")]
+        acts, _ = plan_fields_with_notes(fs, p, {}, standing={})
+        self.assertEqual([(a.kind, a.value) for a in acts], [("fill", "12 Elm St"), ("needs_you", None), ("skip", None)])
+
+    def test_is_current_position_in_a_work_entry(self):
+        from tailor.fill.mapper import resolve_key
+
+        f = FormField(id="x", label="Is current position?", type="select", section="experience",
+                      options=[FieldOption(value="1", label="Yes"), FieldOption(value="0", label="No")])
+        self.assertEqual(resolve_key(f), "job_current")
+
+
+class SameEmployerOlderTitleTests(unittest.TestCase):
+    """Lenovo, 2026-11-24: entries the person saved long ago, with older titles ("Lead Sales" at Acme Rental Group), are
+    their jobs; a different employer that starts with the same words is not."""
+
+    def test_matched_by_employer_and_start_month(self):
+        from tailor.fill.mapper import entries_to_add, match_work_entries
+
+        p = Profile(first_name="Jane", last_name="Doe", email="j@x.io", phone="1", experience=[
+            Experience(employer="Acme Corp", title="Research Associate", start=YearMonth(year=2026, month=5), current=True),
+            Experience(employer="Rent Co", title="Senior Sales Associate", start=YearMonth(year=2023, month=6)),
+            Experience(employer="Rent Co", title="Sales Associate", start=YearMonth(year=2022, month=6))])
+        rows = [("Rent Co", "Lead Sales", "2023-06"), ("Acme Corp Recreation", "Consultant", "2025-01"), ("Rent Co", "Sales Associate", "2022-06")]
+        f = []
+        for i, (c, t, d) in enumerate(rows):
+            f += [FormField(id=f"c{i}", label="Company", type="text", section="experience", section_index=i, value=c),
+                  FormField(id=f"t{i}", label="Position title", type="text", section="experience", section_index=i, value=t),
+                  FormField(id=f"d{i}", label="Start date", type="month", section="experience", section_index=i, value=d)]
+        m, _ = match_work_entries(f, p)
+        self.assertEqual(m[0].title, "Senior Sales Associate")
+        self.assertEqual(m[1], "unknown:Consultant")
+        self.assertEqual(m[2].title, "Sales Associate")
+        self.assertEqual(entries_to_add(f, p), {"experience": 1})  # the Research Associate job
+
+
+class OverwriteRuleTests(unittest.TestCase):
+    """The person's rule (2026-11-24): what Tailor knows replaces what a site kept, on every site."""
+
+    def test_old_values_and_old_entries_are_replaced(self):
+        p = Profile(first_name="Jane", last_name="Doe", email="j@x.io", phone="1", city="Riverton", experience=[
+            Experience(employer="Acme Corp", title="Research Associate", start=YearMonth(year=2026, month=5), current=True),
+            Experience(employer="Rent Co", title="Sales Associate", start=YearMonth(year=2022, month=6))])
+        rows = [("Rent Co", "Lead Sales", "2022-06"), ("Old Startup", "Intern", "2020-01"), ("Other Old", "Helper", "2019-01")]
+        fs = [FormField(id="city", label="City *", type="text", value="Springfield")]
+        for i, (c, t, d) in enumerate(rows):
+            fs += [FormField(id=f"c{i}", label="Company", type="text", section="experience", section_index=i, value=c),
+                   FormField(id=f"t{i}", label="Position title", type="text", section="experience", section_index=i, value=t)]
+        acts, _ = plan_fields_with_notes(fs, p, {}, standing={"overwrite_site_values": "Yes"})
+        got = {a.field_id: (a.kind, a.value) for a in acts}
+        self.assertEqual(got["city"], ("fill", "Riverton"))
+        self.assertEqual((got["c0"], got["t0"]), (("fill", "Rent Co"), ("fill", "Sales Associate")))
+        self.assertEqual((got["c1"], got["t1"]), (("fill", "Acme Corp"), ("fill", "Research Associate")))  # an old entry reused
+        self.assertEqual(got["c2"][0], "needs_you")  # one too many: the person removes it
+        acts, _ = plan_fields_with_notes(fs, p, {}, standing={})
+        self.assertEqual({a.field_id: a.kind for a in acts}["city"], "needs_you")  # without the rule: shown, not replaced

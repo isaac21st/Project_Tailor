@@ -177,8 +177,13 @@ def load_or_create_token(settings: Settings) -> str:
     return token
 
 
+TAILORING_VERSION = 2
+
+
 def create_app(settings: Settings, client: LLMClient, profile: Profile, token: str,
-               resume_pdf: Path | None = None, base_resume: Resume | None = None) -> FastAPI:
+               resume_pdf: Path | None = None, base_resume: Resume | None = None,
+               wordings_client: LLMClient | None = None) -> FastAPI:
+    """`wordings_client`: a model just for AI keyword wordings (the fine-tuned one, scripts/finetune); default `client`."""
     app = FastAPI(title="Tailor Assist", docs_url=None, redoc_url=None, openapi_url=None)
     sheet_path = settings.profile_dir / "answer_sheet.json"
     resume_pdf = resume_pdf or settings.output_dir / "current_resume.pdf"
@@ -342,6 +347,22 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
         print(f"tailor: read the posting page for this form ({len(text)} chars) and saved it to the Desk", flush=True)
         return text
 
+    def desk_plan(url: str) -> dict:
+        """The job's plan on the Desk (role type and goals, plans.goals_for), matched by job link; {} when the job is not
+        on the Desk. The extension's tailoring and cover letters follow it too, not only the Desk's own buttons."""
+        from ..jobs.search import job_key
+        from . import plans
+        from .desk import DeskStore
+
+        key = job_key(url or "")
+        if not key:
+            return {}
+        try:
+            p = next((p for p in DeskStore(settings).load() if job_key(p.get("url") or "") == key), None)
+            return plans.goals_for(p, load_career(settings), plans.load_track_goals(settings.data_dir)) if p else {}
+        except Exception:
+            return {}
+
     def desk_company(url: str) -> str:
         """The company of the Desk posting for this job link ("" if none): a form page title may not name it."""
         from ..jobs.search import job_key
@@ -368,6 +389,15 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
         place = ", ".join([job.get("location") or ""] + [x.get("location", "") for x in job.get("secondaryLocations") or []])
         return f"{job.get('title', '')}\n{board} - {place.strip(', ')}\n{job.get('descriptionPlain') or ''}"
 
+    def link_place(url: str) -> str:
+        """Where the job is, from a Workday link's location part (".../job/Chicago---550-Van-Buren/Analyst_JR1/apply"
+        names Chicago; "US---Remote-Any-location" the U.S.): Workday's later steps never say it on the page."""
+        m = re.search(r"myworkday(?:jobs|site)\.com(?::\d+)?/.*?/job/([^/]+)/[^/]+", url or "")
+        if not m:
+            return ""
+        words = re.sub(r"[-_]+", " ", m.group(1))
+        return re.sub(r"^US\b", "United States", words)
+
     def us_places(page_text: str) -> str:
         """U.S. places the application page names for the role ("... 2027 Start - Mountain View, New York, San Bruno or
         San Jose" on Google), when it names no other country: then "the country of employment" is the U.S."""
@@ -379,6 +409,9 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
         names = "|".join(re.escape(c) for c in BAY_AREA + ["New York", "Chicago", "Seattle", "Boston", "Austin",
                                                            "Los Angeles", "Atlanta", "Denver", "Remote (US)"])
         cities = re.findall(rf"\b({names}|Washington, D\.?C\.?)\b", head)
+        if not cities and re.search(r"^\s*(?:location:\s*)?(?:united states(?: of america)?|usa|u\.s\.?)\s*(?:\(remote\)|- remote)?\s*$",
+                                    head[:800], re.I | re.M) and not NOT_US.search(head[:800]):
+            return "United States"  # a role listed for the whole country ("Associate Consultant / United States", BGBx)
         if not cities or NOT_US.search(head) and not (US.search(head) or US_STATE.search(head)):
             return ""
         return ", ".join(dict.fromkeys(cities))
@@ -444,7 +477,8 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
                 built = profile_from_resume(tailored_resume, overrides=over.get("name_overrides"),
                                             extras=over.get("extras"), education_starts=over.get("education_starts"),
                                             education_order=over.get("education_order"),
-                                            fields_of_study=over.get("fields_of_study"))
+                                            fields_of_study=over.get("fields_of_study"),
+                                  form_only_jobs=over.get("form_only_jobs"))
                 # what the resume does not hold (My info, set after the server started) stays as it is now
                 base = built.model_copy(update={k: getattr(profile, k) for k in (
                     "address", "postal_code", "city", "state", "country", "phone_type", "how_heard", "preferred_name",
@@ -507,7 +541,7 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
     @app.post("/api/fill-plan", response_model=FillResponse, dependencies=[Depends(require_token)])
     def fill_plan(req: FillRequest) -> FillResponse:
         role = found_role(req.url)
-        page_place = us_places(req.page_text) if role is None else ""
+        page_place = (us_places(req.page_text) or us_places(link_place(req.url))) if role is None else ""
         plan_profile = profile_for(req.resume_id, req.page_text, req.title)
         actions, notes = plan_fields_with_notes(req.fields, plan_profile, load_sheet(), url=req.url, standing=load_standing(),
                                                 us_role=role is not None or bool(page_place),
@@ -547,7 +581,9 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
                                             "reason": "a transcript: none is saved (profile/transcript.pdf)"})
                        if a.kind == "transcript" and a.field_id in fields_by_id else a for a in actions]
         labels = {f.id: (f.label or f.name or f.id) for f in req.fields}
-        add = entries_to_add(req.fields, plan_profile, empty=set(req.empty_sections))
+        from ..fill.mapper import _overwrites
+
+        add = entries_to_add(req.fields, plan_profile, empty=set(req.empty_sections), reuse_old=_overwrites(load_standing()))
         entries = {s: len({f.section_index for f in req.fields if f.section == s}) for s in ("education", "experience")}
         # no personal data: how many entries the page has and how many the plan asks the extension to add
         print(f"fill-plan: {req.url[:70]} | {len(req.fields)} fields | entries {entries} | add {add}", flush=True)
@@ -631,8 +667,9 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
                 if delay:
                     time.sleep(delay)
                 bank = load_bank(settings)
-                n = wordings.fill(settings, base_resume, client, bank, protect=load_rules(settings.profile_dir).protect, terms=terms,
-                                  model_name=getattr(client, "model", ""), log=lambda m: print(m, flush=True))
+                wc = wordings_client or client
+                n = wordings.fill(settings, base_resume, wc, bank, protect=load_rules(settings.profile_dir).protect, terms=terms,
+                                  model_name=getattr(wc, "model", ""), log=lambda m: print(m, flush=True))
                 if n:
                     print(f"ai wordings: {n} new", flush=True)
             except Exception as e:  # never take the server down for this
@@ -670,10 +707,16 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
         if career_path(settings).exists():
             stamp += int(career_path(settings).stat().st_mtime)
         url = re.sub(r"#.*$", "", req.url or "") if "#/" not in (req.url or "") else req.url
-        return f"{job_key(url) or url}|{base_sig}|{stamp}"
+        # the job's goal and role type are part of what was asked: a changed goal tailors again
+        plan = f"{getattr(req, 'instruction', '')}|{getattr(req, 'track', '')}"
+        if plan != "|":
+            url += "|plan:" + hashlib.sha1(plan.encode()).hexdigest()[:8]
+        # TAILORING_VERSION: a change to how tailoring chooses (2026-11-23: skills the posting names are kept) makes
+        # resumes from before it stale
+        return f"{job_key(url) or url}|{base_sig}|{stamp}|{TAILORING_VERSION}"
 
-    def reused(req: TailorRequest) -> TailorResponse | None:
-        if req.instruction.strip() or not req.url:
+    def reused(req) -> TailorResponse | None:
+        if req.typed or not req.url:
             return None
         try:
             hit = json.loads(reuse_path.read_text(encoding="utf-8")).get(reuse_key(req))
@@ -691,7 +734,7 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
         return out
 
     def remember_tailored(req: TailorRequest, out: TailorResponse) -> None:
-        if req.instruction.strip() or not req.url or not out.applied:
+        if req.typed or not req.url or not out.applied:
             return
         try:
             data = json.loads(reuse_path.read_text(encoding="utf-8")) if reuse_path.exists() else {}
@@ -702,10 +745,27 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
         reuse_path.parent.mkdir(parents=True, exist_ok=True)
         reuse_path.write_text(json.dumps(data, indent=1), encoding="utf-8")
 
-    def run_tailor(req: TailorRequest) -> TailorResponse:
+    def planned_request(req):
+        """The request with the job's plan in it: an instruction typed now wins; otherwise the job's resume goal (or its
+        role type's) steers, and its chosen role type decides which evidence leads (2026-12-01)."""
+        from types import SimpleNamespace
+
+        typed = getattr(req, "typed", None)
+        if typed is None:
+            typed = bool(req.instruction.strip())
+        instruction, track = req.instruction, getattr(req, "track", "") or ""
+        if not typed and (not instruction.strip() or not track):
+            plan = desk_plan(req.url)
+            instruction = instruction.strip() or plan.get("resume", "")
+            track = track or plan.get("track", "")
+        return SimpleNamespace(url=req.url, title=req.title, page_text=req.page_text, instruction=instruction,
+                               track=track, typed=typed)
+
+    def run_tailor(req) -> TailorResponse:
         """The one tailoring path, shared by the extension and the Tailor Desk."""
         if base_resume is None:
             return TailorResponse(applied=False, summary="Not tailored: no base resume is loaded.")
+        req = planned_request(req)
         again = reused(req)
         if again is not None:
             return again
@@ -721,7 +781,7 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
             out = tailored_dir / "pending.pdf"
             try:
                 result = tailor_resume(base_resume, req.page_text, title=req.title, settings=settings, out_pdf=out,
-                                       instruction=req.instruction)
+                                       instruction=req.instruction, track_id=req.track)
             except Exception as e:  # a missing browser, a render problem: never block the fill
                 return TailorResponse(applied=False, summary=f"Not tailored: {type(e).__name__}")
             rep = result.report
@@ -826,15 +886,20 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
         name = f"{profile.first_name}_{profile.last_name}_Cover_Letter.pdf"
         # one letter per posting and resume: a second Fill (or the next step of the same form) reuses it
         # (v3, 2026-11-10: rewritten to read like a person; letters written before are not reused)
-        key = hashlib.sha1(f"v3|{re.sub(r'[?#].*$', '', req.url)}|{req.resume_id}|{title}|{company}".encode()).hexdigest()[:16]
+        plan = desk_plan(req.url)  # the job's cover-letter goal and role type (2026-12-01)
+        goal = req.instruction.strip() or plan.get("cover", "")
+        key = hashlib.sha1(f"v4|{re.sub(r'[?#].*$', '', req.url)}|{req.resume_id}|{title}|{company}"
+                           f"{'|' + plan.get('cover', '') + '|' + plan.get('track', '') if plan.get('cover') or plan.get('track') else ''}".encode()).hexdigest()[:16]
         index_path = letters_dir / "index.json"
         try:
             index = json.loads(index_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             index = {}
         hit = index.get(key)
+        # a letter the person saved on the Desk always wins over one written earlier for the same posting
+        # (DoorDash, 2026-11-24: the earlier draft was reused after their own letter was saved)
         if req.reuse and not req.instruction.strip() and hit and (letters_dir / f"{hit['id']}.pdf").exists() \
-                and time.time() - hit.get("at", 0) < 14 * 86400:
+                and time.time() - hit.get("at", 0) < 14 * 86400 and not own_letter(req.url):
             print(f"cover letter: reused {hit['id']} for {company or '?'}", flush=True)
             return letter_reply(req, {"id": hit["id"], "text": hit["text"], "warnings": hit.get("warnings", []), "name": name,
                                       "reused": True})
@@ -851,8 +916,10 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
             return letter_reply(req, {"id": letter_id, "text": own, "warnings": [], "name": name, "own": True})
         writer = profile_for(req.resume_id, req.page_text) if req.resume_id else profile
         try:
-            track = best_track(load_career(settings), title, f"{company} {req.page_text[:1500]}", req.page_text)[0]
-            draft = write_cover_letter(client, writer, company, title, req.page_text, req.instruction,
+            career = load_career(settings)
+            chosen = next((t for t in (career.tracks if career else []) if t.id == plan.get("track")), None)
+            track = chosen or best_track(career, title, f"{company} {req.page_text[:1500]}", req.page_text)[0]
+            draft = write_cover_letter(client, writer, company, title, req.page_text, goal,
                                        prefer=tuple(track.evidence) if track else ())
         except Exception as e:  # model not running, out of memory, timeout...
             raise HTTPException(status_code=503, detail=f"model unavailable: {type(e).__name__}")

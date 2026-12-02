@@ -337,8 +337,13 @@
           <select id="stageFilter">
             <option value="">All stages</option><option>saved</option><option>applying</option><option>applied</option><option>skipped</option>
           </select>
+          <select id="trackFilter" title="Role type"><option value="">All role types</option></select>
           <button class="btn-sec" id="btnTracker" title="Every application marked applied: date, company, title, link, qualifications, description">⬇ Excel tracker</button>
         </div>
+        <div class="card" id="upcomingCard" style="display:none;margin-bottom:12px"><div class="card-head"><span class="card-lbl">Coming up</span>
+          <span class="hint" style="margin:0">deadlines, follow-ups and interviews in the next 3 weeks</span></div><div class="card-body" id="upcomingBody"></div></div>
+        <details class="card" id="trackGoals" style="margin-bottom:12px"><summary class="card-head" style="cursor:pointer"><span class="card-lbl">Goals by role type</span>
+          <span class="hint" style="margin:0">defaults for every job of that type; a job's own goal wins</span></summary><div class="card-body" id="trackGoalsBody"></div></details>
         <div class="tbl-wrap">
           <table>
             <thead><tr><th>#</th><th>Role</th><th>Source</th><th>Deadline</th><th>Flags</th><th>Resume</th><th>Stage</th><th></th></tr></thead>
@@ -380,12 +385,15 @@
             </div><div>
             <details class="companies"><summary>Companies searched (<span id="compCount">0</span>)</summary>
               <div class="hint" style="margin:8px 0">One per line. Greenhouse and Lever use the name in the job-board link
-                (job-boards.greenhouse.io/<b>figma</b>), Ashby likewise (jobs.ashbyhq.com/<b>ramp</b>). Workday takes the careers
+                (job-boards.greenhouse.io/<b>figma</b>; a board on job-boards.<b>eu</b>.greenhouse.io as <b>eu:name</b>), Ashby likewise
+                (jobs.ashbyhq.com/<b>ramp</b>), Workable (apply.workable.com/<b>name</b>), JazzHR (<b>name</b>.applytojob.com). Workday takes the careers
                 site link (https://accenture.wd103.myworkdayjobs.com/AccentureCareers).</div>
               <div class="field"><label>GREENHOUSE</label><textarea id="cGreenhouse"></textarea></div>
               <div class="field"><label>LEVER</label><textarea id="cLever"></textarea></div>
               <div class="field"><label>ASHBY</label><textarea id="cAshby"></textarea></div>
               <div class="field"><label>WORKDAY</label><textarea id="cWorkday"></textarea></div>
+              <div class="field"><label>WORKABLE</label><textarea id="cWorkable"></textarea></div>
+              <div class="field"><label>JAZZHR</label><textarea id="cJazzhr"></textarea></div>
             </details>
             <button class="btn-sec" id="btnDiscover" style="width:100%;margin-top:10px">🧭 Suggest more companies</button>
             <div id="discoverBox" style="margin-top:10px"></div>
@@ -440,6 +448,7 @@
         <div class="prefs-cols">
           <div>
             <div class="field"><label>STREET ADDRESS</label><input type="text" id="mAddress" autocomplete="off" /></div>
+            <div class="field"><label>APT / SUITE / UNIT</label><input type="text" id="mAddress2" placeholder="e.g. Apt 424D" autocomplete="off" /></div>
             <div class="field"><label>CITY</label><input type="text" id="mCity" autocomplete="off" /></div>
             <div class="field"><label>STATE</label><input type="text" id="mState" placeholder="e.g. Michigan" autocomplete="off" /></div>
             <div class="field"><label>ZIP / POSTAL CODE</label><input type="text" id="mPostal" autocomplete="off" /></div>
@@ -643,6 +652,7 @@ async function refresh(quiet) {
   try {
     const keep = new Set(postings.filter((p) => p._working).map((p) => p.id));
     postings = await getJSON("/api/desk/postings");
+    try { [tracks, upcoming] = await Promise.all([getJSON("/api/desk/tracks"), getJSON("/api/desk/upcoming")]); } catch (_) {}
     postings.forEach((p) => { if (keep.has(p.id)) p._working = true; });
     render();
     if (!quiet) log(`Loaded ${postings.length} posting${postings.length === 1 ? "" : "s"}`, "info");
@@ -655,23 +665,24 @@ async function refresh(quiet) {
 function render() {
   const q = $("search").value.trim().toLowerCase();
   const stage = $("stageFilter").value;
-  const rows = postings.filter((p) => (!stage || p.stage === stage) &&
+  const track = $("trackFilter").value;
+  const rows = postings.filter((p) => (!stage || p.stage === stage) && (!track || (p.role_type && p.role_type.id) === track) &&
     (!q || (p.title + " " + p.company).toLowerCase().includes(q)));
   $("tbPostings").textContent = postings.length;
   $("emptyPostings").style.display = postings.length ? "none" : "flex";
   $("listWrap").style.display = postings.length ? "block" : "none";
   const tb = $("tbody"); tb.textContent = "";
   rows.forEach((p, i) => {
-    const d = daysUntil(p.facts && p.facts.deadline);
+    const d = daysUntil(p.deadline || (p.facts && p.facts.deadline));
     const stageSel = el("select", { title: "Where this application stands", onchange: (e) => setStage(p, e.target.value) },
       ["saved", "applying", "applied", "skipped"].map((s) => el("option", { value: s, selected: s === p.stage, text: s })));
     const outcomeSel = p.stage !== "applied" ? null : el("select", { title: "What came of this application", onchange: (e) => setOutcome(p, e.target.value) },
       [["", "no answer yet"], ["rejected", "rejected"], ["interview", "interview"], ["offer", "offer"]].map(([v, t]) => el("option", { value: v, selected: v === (p.outcome || ""), text: t })));
     const tr = el("tr", { class: selected === p.id ? "sel" : "" },
       el("td", { class: "rn", text: i + 1 }),
-      el("td", { class: "td-role", onclick: () => openPreview(p.id) }, p.title, el("small", { text: p.company || "—" })),
+      el("td", { class: "td-role", onclick: () => openPreview(p.id) }, p.title, el("small", { text: (p.company || "—") + (p.role_type && p.role_type.name ? " · " + p.role_type.name : "") })),
       el("td", { class: "src", text: SRC[p.source] || p.source }),
-      el("td", { style: d === null ? "" : d < 0 ? "color:var(--red)" : d <= 7 ? "color:var(--amber)" : "", text: fmtDate(p.facts && p.facts.deadline) }),
+      el("td", { style: d === null ? "" : d < 0 ? "color:var(--red)" : d <= 7 ? "color:var(--amber)" : "", text: fmtDate(p.deadline || (p.facts && p.facts.deadline)) }),
       el("td", {}, (p.flags || []).map((f) => el("span", { class: "flag flag-" + f.level, text: f.text })), (p.flags || []).length ? null : "—"),
       el("td", {}, statusBadge(p)),
       el("td", {}, stageSel, outcomeSel),
@@ -688,7 +699,8 @@ function render() {
   $("stApplied").textContent = applied.length;
   const heard = applied.filter((p) => p.outcome === "interview" || p.outcome === "offer").length;
   $("stInterviews").textContent = applied.length ? `${heard} (${Math.round(100 * heard / applied.length)}%)` : "0";
-  $("stDue").textContent = postings.filter((p) => { const d = daysUntil(p.facts && p.facts.deadline); return d !== null && d >= 0 && d <= 7; }).length;
+  $("stDue").textContent = postings.filter((p) => { const d = daysUntil(p.deadline || (p.facts && p.facts.deadline)); return d !== null && d >= 0 && d <= 7 && (p.stage === "saved" || p.stage === "applying"); }).length;
+  renderPlans();
   $("btnTailorAll").disabled = busy || !postings.some((p) => p.status === "new");
 }
 
@@ -878,6 +890,7 @@ async function openPreview(id, stay) {
         fact("On-site", f.onsite_days_min ? f.onsite_days_min + " days/week" : "not stated"),
         fact("MBA", f.mba_required ? "required" : "not required")),
       f.sponsorship_quote ? el("div", { class: "hint", text: "“" + f.sponsorship_quote + "”" }) : null)),
+    planCard(p),
     reportCard(p, res, rep),
     el("div", { class: "card", id: "netCard" }, el("div", { class: "card-body" }, el("div", { class: "hint", text: "Loading people to ask for a referral…" }))),
     el("div", { class: "card" }, el("div", { class: "card-body" },
@@ -907,6 +920,72 @@ async function openPreview(id, stay) {
       $("pdfBody").replaceChildren(el("div", { class: "notice warn", style: "margin:16px", text: "Could not load the PDF: " + e.message }));
     }
   }
+}
+
+// ── Job plans: role type, goals, dates (2026-12-01) ─────────────────────────
+let tracks = [], upcoming = [];
+const KIND_ICON = { deadline: "⏰", "follow-up": "✉", interview: "🗓" };
+function renderPlans() {
+  const tf = $("trackFilter"), keep = tf.value;
+  tf.replaceChildren(el("option", { value: "", text: "All role types" }),
+    ...tracks.map((t) => el("option", { value: t.id, selected: t.id === keep, text: `${t.name} (${t.jobs})` })));
+  $("upcomingCard").style.display = upcoming.length ? "block" : "none";
+  $("upcomingBody").replaceChildren(...upcoming.map((u) => el("div", { style: "display:flex;gap:10px;padding:4px 0;cursor:pointer;font-size:13px", onclick: () => openPreview(u.id) },
+    el("span", { style: "width:92px;font-family:var(--mono);font-size:11.5px;" + (u.overdue ? "color:var(--red)" : u.days <= 3 ? "color:var(--amber)" : ""),
+      text: (u.overdue ? "overdue " : "") + fmtDate(u.date) }),
+    el("span", { text: `${KIND_ICON[u.kind] || ""} ${u.kind}` , style: "width:100px;color:var(--txt2)" }),
+    el("span", {}, el("b", { text: u.company || "—" }), " · " + u.title + (u.note ? " · " + u.note : "")))));
+  $("trackGoalsBody").replaceChildren(...tracks.map((t) => {
+    const r = el("textarea", { rows: 2, maxlength: "1000", placeholder: "Resume goal, e.g. lead with the Lakeside operations work" }); r.value = t.resume_goal || "";
+    const c = el("textarea", { rows: 2, maxlength: "1000", placeholder: "Cover letter goal, e.g. why consulting in healthcare" }); c.value = t.cover_goal || "";
+    return el("div", { style: "margin-bottom:12px" }, el("label", { text: `${t.name.toUpperCase()} · ${t.jobs} job${t.jobs === 1 ? "" : "s"}` }), r, c,
+      el("button", { class: "btn-sec", onclick: async () => {
+        try { Object.assign(t, await getJSON(`/api/desk/tracks/${t.id}/goals`, { method: "PUT", body: JSON.stringify({ resume_goal: r.value, cover_goal: c.value }) })); toast("Saved: jobs of this type follow these goals unless they have their own"); refresh(true); }
+        catch (e) { toast(e.message, "error"); } } }, "Save goals"));
+  }));
+}
+
+function planCard(p) {
+  const rt = p.role_type || { id: "", name: "", auto: true };
+  const trackSel = el("select", {}, el("option", { value: "", text: rt.auto && rt.name ? `From the posting (${rt.name})` : "From the posting" }),
+    ...tracks.map((t) => el("option", { value: t.id, selected: !rt.auto && t.id === rt.id, text: t.name })));
+  const goals = p.goals || {};
+  const from = (k) => goals[k + "_from"] === "role type" ? ` (now: the role type's goal: "${goals[k]}")` : "";
+  const rg = el("textarea", { rows: 2, maxlength: "1000", placeholder: "Resume goal for this job, e.g. lead with the Acme revenue work" + from("resume") }); rg.value = p.resume_goal || "";
+  const cg = el("textarea", { rows: 2, maxlength: "1000", placeholder: "Cover letter goal, e.g. mention the referral from Jane" + from("cover") }); cg.value = p.cover_goal || "";
+  const dates = p.dates || {};
+  const dl = el("input", { type: "date", value: (dates.deadline || p.deadline || "") });
+  const fu = el("input", { type: "date", value: dates.follow_up || "" });
+  const ivs = (dates.interviews || []).map((iv) => ({ ...iv }));
+  const ivBox = el("div");
+  const drawIvs = () => ivBox.replaceChildren(...ivs.map((iv, i) => el("div", { style: "display:flex;gap:6px;margin:4px 0" },
+    el("input", { type: "date", value: iv.date, onchange: (e) => (iv.date = e.target.value) }),
+    el("input", { type: "text", placeholder: "time", value: iv.time || "", style: "width:80px", onchange: (e) => (iv.time = e.target.value) }),
+    el("input", { type: "text", placeholder: "who / what", value: iv.note || "", style: "flex:1", onchange: (e) => (iv.note = e.target.value) }),
+    el("button", { class: "icon-btn del", title: "Remove", onclick: () => { ivs.splice(i, 1); drawIvs(); } }, "✕"))));
+  drawIvs();
+  const save = async () => {
+    try {
+      const body = { track: trackSel.value, resume_goal: rg.value, cover_goal: cg.value, follow_up: fu.value,
+                     interviews: ivs.filter((iv) => iv.date) };
+      if (dl.value !== (p.deadline || "")) body.deadline = dl.value;
+      Object.assign(p, await getJSON(`/api/desk/postings/${p.id}`, { method: "PATCH", body: JSON.stringify(body) }));
+      toast("Plan saved. Tailoring and cover letters for this job follow it.", "success");
+      refresh(true); openPreview(p.id);
+    } catch (e) { toast(e.message, "error"); }
+  };
+  const row = (label, ...kids) => el("div", { style: "margin-top:10px" }, el("label", { text: label }), ...kids);
+  return el("div", { class: "card" },
+    el("div", { class: "card-head" }, el("span", { class: "card-lbl", text: "Plan for this job" })),
+    el("div", { class: "card-body" },
+      row("ROLE TYPE", trackSel),
+      row("RESUME GOAL", rg), row("COVER LETTER GOAL", cg),
+      el("div", { style: "display:flex;gap:12px" }, row("DEADLINE", dl), row("FOLLOW UP ON", fu)),
+      row("INTERVIEWS", ivBox, el("button", { class: "btn-sec", onclick: () => { ivs.push({ date: "", time: "", note: "" }); drawIvs(); } }, "+ Add interview")),
+      el("div", { style: "margin-top:12px" }, el("button", { class: "btn-sec", onclick: save }, "Save plan"),
+        el("span", { class: "hint", style: "margin-left:8px", text: "Re-tailor after changing a goal or the role type." })),
+      (p.events || []).length ? el("details", { style: "margin-top:12px" }, el("summary", { text: `Timeline (${p.events.length})` }),
+        el("ul", {}, [...p.events].reverse().map((e) => el("li", { text: `${fmtDate(e.at.slice(0, 10))} · ${e.what}` })))) : null));
 }
 
 function reportCard(p, res, rep) {
@@ -978,12 +1057,16 @@ async function loadPrefs() {
   $("cLever").value = prefs.companies.lever.join("\n");
   $("cAshby").value = prefs.companies.ashby.join("\n");
   $("cWorkday").value = prefs.companies.workday.join("\n");
+  $("cWorkable").value = (prefs.companies.workable || []).join("\n");
+  $("cJazzhr").value = (prefs.companies.jazzhr || []).join("\n");
+  savedCompanies = prefs.companies;
   const nComp = Object.values(prefs.companies).reduce((n, l) => n + l.length, 0);
   $("compCount").textContent = nComp;
   $("prefsSummary").textContent = `${prefs.focus.map((f) => focus_labels[f]).join(", ")} · ` +
     `${prefs.locations.length ? prefs.locations.join(", ") : "anywhere in the U.S."} · up to ${prefs.max_years} years · ${nComp} companies ▾`;
 }
 
+let savedCompanies = {};  // the feeds as loaded, so a feed with no box here (the special sites) is kept
 async function savePrefs() {
   const body = {
     focus: [...document.querySelectorAll("#focusBox input:checked")].map((i) => i.value),
@@ -993,8 +1076,10 @@ async function savePrefs() {
     daily: $("pDaily").checked, daily_hour: parseInt($("pHour").value, 10) || 0,
     auto_save: $("pAuto").checked, auto_max: parseInt($("pAutoMax").value, 10) || 0,
     auto_min_fit: parseInt($("pAutoFit").value, 10) || 0,
-    companies: { greenhouse: splitList($("cGreenhouse").value), lever: splitList($("cLever").value),
-                 ashby: splitList($("cAshby").value), workday: splitList($("cWorkday").value) },
+    // feeds with no box here (the special sites) keep what was saved
+    companies: { ...savedCompanies, greenhouse: splitList($("cGreenhouse").value), lever: splitList($("cLever").value),
+                 ashby: splitList($("cAshby").value), workday: splitList($("cWorkday").value),
+                 workable: splitList($("cWorkable").value), jazzhr: splitList($("cJazzhr").value) },
   };
   try {
     await getJSON("/api/search/prefs", { method: "PUT", body: JSON.stringify(body) });
@@ -1156,7 +1241,7 @@ async function restoreRole(r) {
 }
 
 // ── My info ──────────────────────────────────────────────────────────────────
-const ME_FIELDS = { address: "mAddress", city: "mCity", state: "mState", postal_code: "mPostal", country: "mCountry",
+const ME_FIELDS = { address: "mAddress", address2: "mAddress2", city: "mCity", state: "mState", postal_code: "mPostal", country: "mCountry",
                     phone_type: "mPhoneType", how_heard: "mHowHeard", available_start: "mStart", preferred_name: "mPreferred", github_url: "mGithub",
                     gpa: "mGpa", high_school_year: "mHsYear", languages: "mLanguages", interviewed_at: "mInterviewed",
                     relatives_at: "mRelatives", government_official: "mGov", conflict_of_interest: "mConflict" };
@@ -1406,6 +1491,7 @@ loadNetwork(true);
 
 $("search").addEventListener("input", render);
 $("stageFilter").addEventListener("change", render);
+$("trackFilter").addEventListener("change", render);
 $("btnSavePrefs").addEventListener("click", savePrefs);
 $("btnSaveMe").addEventListener("click", saveMe);
 $("btnSaveCareer").addEventListener("click", async () => {

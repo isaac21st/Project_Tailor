@@ -24,6 +24,11 @@ _KIND_WEIGHT = {"required": 3.0, "preferred": 1.5, "skills": 2.0, "responsibilit
 _NOISE = re.compile(r"equal opportunity|authori[sz]ed to work|sponsorship|salary|compensation|benefits|background check|"
                     r"accommodation|travel|on-?site|hybrid|relocat|bachelor|master|degree|gpa\b|years? of|\byears\b", re.I)
 _ABOUT_THEM = re.compile(r"^#|^(?:we|our|about|at \w+,?)\b|\b(?:our|we)\b (?:platforms?|mission|clients? (?:are|include)|customers? (?:are|include)|believe|build)", re.I)
+# a heading ("Client Engagements:"), a pitch to the reader ("If you're ready to...", "Join our team") or a perk
+# ("A learning-first culture") is not something to have or lack (2026-11-22: these filled the "missing" list)
+_NOT_A_NEED = re.compile(r":$|^(?:if you(?:'|’)?re|if you are|join (?:us|our)|come (?:join|work)|successful candidates are|"
+                         r"you(?:'|’)ll (?:be supported|get|enjoy|have access)|be supported by|participate in team[- ]building)|"
+                         r"\b(?:culture|mentorship|perks?|paid time off|401\(?k\)?)\b.*\b(?:grow|support|space|benefit)", re.I)
 _SOFT = re.compile(r"communication skills|communicat\w+ clearly|critical thinking|problem[- ]solving skills|team player|attention to detail|"
                    r"detail[- ]oriented|self[- ]starter|work ethic|interpersonal|organi[sz]ational skills|time management|energizing", re.I)
 _CREDENTIAL = re.compile(r"\b(?:licen[sc]e[ds]?|certifi(?:ed|cation)s?|PMP|CPA|CFA|CISSP|RN|PE|security clearance)\b")
@@ -100,7 +105,7 @@ def _requirements(job) -> list[tuple[str, str]]:
             for block in job.of_kind(kind):
                 for line in re.split(r"\n|(?<=[.;])\s+(?=[A-Z])", block):
                     line = line.strip(" -•\t")
-                    if 18 <= len(line) <= 260 and not _ABOUT_THEM.search(line) and not _NOISE.search(line) and (line, as_kind or kind) not in out:
+                    if 18 <= len(line) <= 260 and not _ABOUT_THEM.search(line) and not _NOISE.search(line) and not _NOT_A_NEED.search(line) and (line, as_kind or kind) not in out:
                         out.append((line, as_kind or kind))
 
     read(("required", "skills", "preferred", "responsibilities"))
@@ -213,10 +218,17 @@ def _education(job, base: Resume, title: str = "") -> tuple[int, str]:
     if re.search(r"\bph\.?d\b", title, re.I):
         return 15, "The role is for PhD candidates."
     degrees = " ".join(r.title for s in base.sections if re.search("education", s.heading, re.I) for e in s.entries for r in e.roles)
-    if any(re.search(r"\b(?:ph\.?d|doctorate)\b", s, re.I) and not re.search(r"\b(?:bachelor|master|mba|bs|ba|ms)\b", s, re.I)
+    # a posting may list paths on separate lines ("Advanced degree (PhD, MBA, MS)..." / "Undergraduate degree..." /
+    # "PhD with research experience"): a PhD line is not the only way in when another line offers an MBA or master's
+    other_path = re.search(r"\b(?:mba|master'?s?|ms|ma|bachelor'?s?|ba|bs|undergraduate degree)\b", asked, re.I)
+    if not other_path and any(re.search(r"\b(?:ph\.?d|doctorate)\b", s, re.I) and not re.search(r"\b(?:bachelor|master|mba|bs|ba|ms)\b", s, re.I)
            for s in re.split(r"(?<=[.;])\s+|\n", asked)) and "doctor" not in degrees.lower():
         return 20, "Asks for a doctorate."
-    if re.search(r"\b(?:RN|MD|PharmD|JD|nursing degree|medical degree|law degree)\b", asked):
+    # "Advanced degree (PhD, MD, MBA, or MS)" offers an MBA too: only a line that names nothing else asks for the
+    # clinical or legal degree (2026-11-22, Blue Matter and BGBx were capped wrongly)
+    if any(re.search(r"\b(?:RN|MD|PharmD|JD|nursing degree|medical degree|law degree)\b", ln)
+           and not re.search(r"\b(?:MBA|MS|MA|BA|BS|bachelor|master)", ln, re.I)
+           for ln in re.split(r"(?<=[.;])\s+|\n", asked)):
         return 10, "Asks for a professional clinical or legal degree you do not have."
     if re.search(r"\bMBA\b|master.s of business", asked, re.I) and re.search("business administration|mba", degrees, re.I):
         return 100, "Asks for an MBA, and you are completing one."

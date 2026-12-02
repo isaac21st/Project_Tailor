@@ -45,6 +45,21 @@ MIN_JOB_SIGNAL = 8.0
 # degree they list first: all theirs, so they live in <profile>/tailoring_rules.json (rules.py), never in this code.
 DEFAULT_PROTECT: tuple[str, ...] = ()
 _RULES: contextvars.ContextVar[TailoringRules] = contextvars.ContextVar("tailoring_rules", default=NO_RULES)
+# the role type the person chose for this job on the Desk (a career track id, 2026-12-01); "" lets the posting decide
+_TRACK: contextvars.ContextVar[str] = contextvars.ContextVar("tailoring_track", default="")
+
+
+
+_DEGREE_WORD = re.compile(r"(?i)(?:ph\.?d\.?|m\.?d\.?|pharm\.?d|j\.?d\.?|mba|m\.?s\.?|m\.?a\.?|b\.?s\.?|b\.?a\.?|msc|bsc|mph|"
+                          r"(?:advanced|graduate|undergraduate|bachelor'?s?|master'?s?|doctoral|post-?graduate) degrees?|doctorate)")
+
+
+# words a job board's labels run together ("RemoteProductFull", Workable 2026-11-23) or that describe the job, not a skill
+_NOT_A_SKILL = re.compile(
+    r"(?:[A-Z][a-z]+){3,}|(?i:internships?|remote|hybrid|on-?site|full[- ]time|part[- ]time|new grad|entry[- ]level)|"
+    # visa types and U.S. state codes from the legal text (Pariveda, DoorDash 2026-11-23), links, and plain words
+    r"(?:CPT|OPT|TN|E-3|O-1|H-?1B|L-1|STEM OPT|J-1|F-1)|(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TX|UT|VT|VA|WA|WV|WI|WY|DC)|.*https?.*|"
+    r"(?i:inc|llc|important|together|do more|team|teams|people|world|company|mission|benefits|equal opportunity)")
 
 
 def active_rules() -> TailoringRules:
@@ -692,6 +707,11 @@ def _make_steps(prepared: Resume, sel: Selection, vec: dict[str, float], job_tex
         cost = 0.5 if ln.label.strip().lower() == "awards" else 2.0 + score - 3.0 * _redundancy(ln.text, kept_text)
         cost += 3.0 * sum(1 for lab, _ in added if lab == ln.label)  # it carries the posting's own keywords
         cost += kw_weight * _kw_hits(kw, f"{ln.label} {ln.text}")  # ... or names them already ("SQL", "UX Research")
+        # a skill the posting names that nothing else on the page shows: dropping the line loses it (2026-11-23, an AI
+        # PM posting asking for SQL lost "Excel, SQL, Python..." because Pandas and Matplotlib were in a bullet)
+        low_job, low_kept = job_text.lower(), kept_text.lower()
+        only_here = [i for i in _split_skills(ln.text) if _named_in(i, low_job) and not _named_in(i, low_kept)]
+        cost += 4.0 * len(only_here)
         steps.append(Step(max(cost, 0.8), "skill", ln.label, label=f"dropped the '{ln.label}' skills line"))
     for sh in active_rules().shortenings:  # the person's own shortenings (rules.py)
         steps.append(Step(sh.cost_for(job_text), "shorten", sh.id, label=sh.label))
@@ -896,13 +916,13 @@ def tailor_resume(base: Resume, job_text: str, *, title: str = "", settings: Set
                   out_pdf: Path | None = None, work_dir: Path | None = None,
                   protect: tuple[str, ...] = DEFAULT_PROTECT, client=None, instruction: str = "",
                   bank: dict | None = None, summary: bool | None = None, _baseline: bool = True,
-                  ai_wordings: bool = True) -> TailorResult:
+                  ai_wordings: bool = True, track_id: str = "") -> TailorResult:
     """With a model `client`, also re-word the shown bullets in the posting's language (rewrite.py), steered by the
     person's `instruction` from the chat box. Without one, rules only. `ai_wordings`: the AI keyword wordings
     (wordings.py) may compete with the person's own; when one is used, the version without them is made too, and the
     better keyword match wins (a longer bullet can push a keyword off the page)."""
     rules = load_rules((settings or load_settings()).profile_dir)
-    token = _RULES.set(rules)
+    token, track_token = _RULES.set(rules), _TRACK.set(track_id or "")
     try:
         return _tailor_with_rules(base, job_text, rules, title=title, settings=settings, out_pdf=out_pdf,
                                   work_dir=work_dir, protect=protect or rules.protect, client=client,
@@ -910,6 +930,7 @@ def tailor_resume(base: Resume, job_text: str, *, title: str = "", settings: Set
                                   ai_wordings=ai_wordings)
     finally:
         _RULES.reset(token)
+        _TRACK.reset(track_token)
 
 
 def _tailor_with_rules(base: Resume, job_text: str, rules: TailoringRules, *, title: str, settings, out_pdf, work_dir,
@@ -943,6 +964,8 @@ def _tailor_once(base: Resume, job_text: str, *, title: str = "", settings: Sett
     if bank is None:
         bank = load_bank(settings, protect)
     key = (job_text or "")[:20000] + (f"\n#hard\n{instruction.strip()}" if client is not None or instruction.strip() else "")
+    if _TRACK.get():
+        key += f"\n#track\n{_TRACK.get()}"  # another role type is another resume
     job_id = hashlib.sha1(key.encode("utf-8", "ignore")).hexdigest()[:12]
     report = TailorReport(applied=False, job_id=job_id)
 
@@ -955,7 +978,9 @@ def _tailor_once(base: Resume, job_text: str, *, title: str = "", settings: Sett
     career = load_career(settings)  # the person's target for this kind of role decides which of their evidence leads
     prefer: tuple[str, ...] = ()
     if career is not None:
-        track = best_track(career, title, body[:1500], body)[0]
+        # the role type the person chose for this job wins over the one the posting's words suggest
+        chosen = next((t for t in career.tracks if t.id == _TRACK.get()), None) if _TRACK.get() else None
+        track = chosen or best_track(career, title, body[:1500], body)[0]
         vec, prefer = emphasized(vec, track), tuple(track.evidence) if track else ()
 
     kw = extract_keywords(job, title)
@@ -1030,7 +1055,9 @@ def _tailor_once(base: Resume, job_text: str, *, title: str = "", settings: Sett
     after = score(final_text, kw)
     report.ats_after = after.percent
     report.keywords_added = [t for _, t in added if re.search(re.escape(t), final_text, re.I)]
-    report.missing_keywords = after.missing_hard
+    # a degree is not a skill to claim: "PhD", "MBA", "advanced degree" were offered as "I have this" buttons
+    # (2026-11-22, Blue Matter)
+    report.missing_keywords = [k for k in after.missing_hard if not _DEGREE_WORD.fullmatch(k.strip()) and not _NOT_A_SKILL.fullmatch(k.strip())]
     report.summary_line = final.summary or ""
     report.better_proposals = better_proposals(final, kw, settings, protect)
     report.allowed_terms = [t for _, t in added] + woven

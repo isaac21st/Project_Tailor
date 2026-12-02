@@ -1,0 +1,29 @@
+# mlx_lm.lora settings for the keyword-wording adapter (Qwen3-8B 4-bit on a 16GB Apple Silicon Mac).
+# Run from <data_dir>/finetune:  venv/bin/python -m mlx_lm lora -c <this file>
+model: models/Qwen3-8B-4bit
+train: true
+data: data
+fine_tune_type: lora
+mask_prompt: true          # learn only the answer, not the long prompt
+num_layers: 16             # adapt the top 16 of 36 layers
+batch_size: 2
+grad_accumulation_steps: 4 # effective batch 8
+iters: 160
+learning_rate: 1.0e-4
+lr_schedule:
+  name: cosine_decay
+  warmup: 10
+  arguments: [1.0e-4, 160, 1.0e-6]
+max_seq_length: 1024
+grad_checkpoint: true
+steps_per_report: 10
+steps_per_eval: 40
+val_batches: 20
+save_every: 40
+adapter_path: adapters/wordings_r1
+seed: 1
+lora_parameters:
+  rank: 16
+  scale: 20.0
+  dropout: 0.05
+  keys: ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"]

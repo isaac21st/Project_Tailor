@@ -30,7 +30,7 @@ _AUTOCOMPLETE = {
     "given-name": "first_name", "family-name": "last_name", "name": "full_name", "email": "email", "tel": "phone",
     "tel-national": "phone", "url": "website", "address-level2": "city", "address-level1": "state",
     "country-name": "country", "country": "country", "postal-code": "postal_code", "street-address": "address",
-    "address-line1": "address", "organization": "current_company", "organization-title": "current_title",
+    "address-line1": "address", "address-line2": "address2", "organization": "current_company", "organization-title": "current_title",
 }
 
 # (key, pattern) for fields outside education/experience sections. Specific rules come first.
@@ -82,6 +82,7 @@ _GENERAL = [
     ("country", r"^country\b|(?:^| )country$|country of residence|country (?:where|in which) you (?:currently )?(?:reside|live)|"
                 r"(?:which|what) country are you (?:applying|based|located)"),
     ("postal_code", r"\b(?:zip|postal)(?: ?code)?\b|\bzipcode\b"),
+    ("address2", r"\baddress(?: line)? ?2\b|\bline 2\b|\bapt\b|\bapartment\b|\bsuite\b|\bunit\b|\bapt suite\b"),
     ("address", r"\b(?:street )?address(?: line 1)?\b"),
 ]
 _EDUCATION = [
@@ -95,7 +96,7 @@ _EDUCATION = [
     ("edu_start_date", r"^from$|\bstart"),
     ("edu_end_month", r"(?:graduat|end|to|completion).*\bmonth\b"),
     ("edu_end_year", r"(?:graduat|end|to|completion).*\byear\b|^year$"),
-    ("edu_end_date", r"(?:graduat|end|to|completion).*\bdate\b|graduat|^to$"),
+    ("edu_end_date", r"(?:graduat|end|to|completion).*\bdate\b|graduat|^to$|^to (?:actual|expected|actual or expected)\b"),
     ("edu_school", r"school|university|college|institution"),
 ]
 _EXPERIENCE = [
@@ -155,11 +156,22 @@ def _address_part(field: FormField) -> str | None:
     return None
 
 
+_WRITING_PROMPT = re.compile(r"\b(?:describe|explain|tell us about|walk us through|share (?:an?|one) (?:example|time)|in (?:a few|\d+) "
+                             r"(?:sentences|words))\b", re.I)
+
+
 def resolve_key(field: FormField) -> str | None:
     if field.autocomplete in _AUTOCOMPLETE and field.section == "":
         return _AUTOCOMPLETE[field.autocomplete]
     label = norm(field.label) or norm(field.name) or norm(field.placeholder)
+    if len(label) > 50 and field.type in ("textarea", "text", "") and _WRITING_PROMPT.search(label):
+        # "Please briefly describe a software application, website, or technical project you've built" is a question to
+        # write about, not the person's website (Bask Health, 2026-11-23: the portfolio link went into it)
+        return None
     section = field.section
+    if section == "experience" and re.search(r"^(?:is (?:this )?(?:your )?)?current (?:position|job|role|employer)\b|"
+                                              r"^(?:do you )?currently work here", label):
+        return "job_current"  # "Is current position?" in a work entry (Lenovo, 2026-11-24), not the current job title
     if section and _IS_QUESTION(field.label):
         # an entry's fields are short labels ("Company", "End date month"); a full question is never one of them,
         # whatever section the page seemed to put it in (Robinhood: "Do you have relationships with employees...")
@@ -334,6 +346,7 @@ def value_for(key: str, profile: Profile, field: FormField, job: Experience | No
         "linkedin": profile.linkedin_url, "website": profile.portfolio_url, "github": profile.github_url, "city": profile.city,
         "state": profile.state, "country": profile.country, "postal_code": profile.postal_code,
         "address": profile.address,
+        "address2": getattr(profile, "address2", None),
         # the GPA is the current degree's: never written into another school's entry
         "gpa": _gpa_for(field, profile, edu if field.section == "education" else None),
         "hs_year": profile.high_school_year,
@@ -367,7 +380,9 @@ def value_for(key: str, profile: Profile, field: FormField, job: Experience | No
         "job_end_month": str(exp.end.month) if exp and exp.end and exp.end.month else None,
         "job_start_date": _date_text(exp.start if exp else None, field),
         "job_end_date": _date_text(exp.end if exp else None, field),
-        "job_current": ("true" if exp and exp.current else "false") if exp else None,
+        # a checkbox takes true/false; "Is current position?" with Yes / No takes the words (Lenovo, 2026-11-24)
+        "job_current": (("Yes" if exp.current else "No") if field.type in ("select", "radio", "combobox") or field.options
+                        else ("true" if exp.current else "false")) if exp else None,
     }
     return simple.get(key)
 
@@ -503,7 +518,9 @@ def match_option(value: str, options: list[FieldOption], key: str = "") -> Field
         if len(plain) == 1 or len(hits) == 1:
             return (plain or hits)[0]
         # a military-status list (Robinhood, 2026-10-07): "I have never served in the military"
+        # or Netflix's "I am neither a protected or non-protected US veteran" (2026-12-01): not a veteran at all
         never = [o for o, lab, _ in labelled if re.search(r"never served|have not served|no (?:prior )?military (?:service|experience)|"
+                                                          r"\bneither an? protected (?:or|nor) (?:an? )?non protected (?:u ?s )?veteran\b|"
                                                           r"not (?:a )?(?:current or former )?(?:member of the )?military", lab)]
         if len(never) == 1:
             return never[0]
@@ -546,8 +563,10 @@ def match_option(value: str, options: list[FieldOption], key: str = "") -> Field
         pool = inside if len(inside) == 1 else [x for x in inside if x[1].startswith(v)]
         return min(pool, key=lambda x: len(x[1]))[0] if pool else None
     # a list that does not split the group ("Asian (Not Hispanic or Latino)" for "East Asian"): the group it does name
-    if v in ("east asian", "south asian", "southeast asian", "south east asian"):
-        return match_option("Asian", options, key)
+    # the list does not have the answer's own words: the next broader or other usual wording, in order
+    for alt in _FALLBACK.get(v, []):
+        if (pick := match_option(alt, options, key)) is not None:
+            return pick
     return None
 
 
@@ -594,6 +613,30 @@ _SAME_AS = {"male": ["man", "male", "cisgender man"], "female": ["woman", "femal
             "man": ["male"], "woman": ["female"],
             "united states": ["us", "usa", "u s", "u s a", "united states of america"],
             "united kingdom": ["uk", "u k", "great britain"]}
+
+
+# Self-ID answers in the other words lists use, tried in order when the list lacks the saved wording (the person's
+# rule, 2026-12-01: "if East Asian is not available, put Asian", and the same for every other option). General word
+# lists only: the person's own answers stay in standing_answers.json.
+_ASIAN = ["asian", "asian not hispanic or latino", "asian american", "asian or pacific islander"]
+_FALLBACK = {
+    "east asian": _ASIAN, "south asian": _ASIAN, "southeast asian": _ASIAN, "south east asian": _ASIAN,
+    "chinese": ["east asian", *_ASIAN], "japanese": ["east asian", *_ASIAN], "korean": ["east asian", *_ASIAN],
+    "taiwanese": ["east asian", *_ASIAN], "vietnamese": ["southeast asian", *_ASIAN], "filipino": ["southeast asian", *_ASIAN],
+    "indian": ["south asian", *_ASIAN],
+    "white": ["white not hispanic or latino", "caucasian", "white caucasian", "european"],
+    "black": ["black or african american", "african american", "black not hispanic or latino"],
+    "black or african american": ["black", "african american", "black not hispanic or latino"],
+    "hispanic or latino": ["hispanic or latinx", "hispanic latino", "latino", "latinx", "hispanic", "yes"],
+    "native hawaiian or other pacific islander": ["pacific islander", "native hawaiian", "asian or pacific islander"],
+    "american indian or alaska native": ["american indian or alaskan native", "native american", "indigenous"],
+    "male": ["man", "cisgender man", "cis man"], "man": ["male", "cisgender man"],
+    "female": ["woman", "cisgender woman", "cis woman"], "woman": ["female", "cisgender woman"],
+    "heterosexual": ["straight", "heterosexual or straight", "straight heterosexual"],
+    "straight": ["heterosexual", "heterosexual or straight"],
+    "gay": ["gay or lesbian", "homosexual"], "lesbian": ["gay or lesbian", "homosexual"],
+    "non binary": ["nonbinary", "genderqueer or non binary", "gender non conforming"],
+}
 
 
 _FACTUAL_QUESTION = re.compile(
@@ -663,6 +706,8 @@ _STANDING = [
     ("race", re.compile(r"\brace\b|racial|ethnic")),
     ("disability", re.compile(r"disabilit")),
     ("veteran", re.compile(r"veteran|served in the (?:u ?s )?(?:military|armed forces)|military (?:service|status)|active duty")),
+    # before gender: an orientation question's text often names gender identity too (Netflix, 2026-12-01)
+    ("sexual_orientation", re.compile(r"sexual orientation|\borientations?\b")),
     ("gender", re.compile(r"\bgender\b")),
     ("transgender", re.compile(r"transgender|trans (?:woman|man|person)")),
     ("pronouns", re.compile(r"\bpronouns?\b")),  # not "pronounce" (Lever: "How do you pronounce your name?")
@@ -1080,6 +1125,9 @@ def _pay_for(field: FormField, value: str) -> str | None:
     label = field.label or ""
     if _HOURLY.search(value) and _ANNUAL.search(label):
         return None
+    # "Are you comfortable with the compensation range advertised?" asks for a yes or a view, not the person's figure
+    if re.search(r"^\s*(?:are|is|do|would|will|can)\b", label, re.I) and not re.search(r"\bwhat\b|\bexpect", label, re.I):
+        return None
     if field.type == "number":
         digits = re.search(r"\d[\d,]*(?:\.\d+)?", value)
         same_unit = bool(_HOURLY.search(value)) == bool(_HOURLY.search(label))
@@ -1112,6 +1160,8 @@ def _resume_fact(field: FormField, profile: Profile) -> str | None:
     if re.search(r"\b(?:18|eighteen)\b[^?]{0,25}(?:years|older|age|\+)|\b18\+|at least 18|of legal (?:working )?age", q, re.I):
         done = [e for e in profile.education if not e.expected]
         return "Yes" if done else None  # a finished degree years ago: an adult
+    if (yes := _shows_experience(field.label or q, profile)) is not None:
+        return yes
     if _HAS_BACHELORS.search(q):
         done = [e for e in profile.education if re.search(r"bachelor|\bb\.?a\b|\bb\.?s\b", e.degree, re.I) and not e.expected]
         return "Yes" if done else None
@@ -1119,6 +1169,28 @@ def _resume_fact(field: FormField, profile: Profile) -> str | None:
         return "Yes" if any(e.expected for e in profile.education) else "No"
     if _HIGHEST_DEGREE.search(q) and profile.education:
         return _highest_degree(profile)
+    return None
+
+
+# "Do you have hands-on coding experience through coursework, personal projects...?" (Bask Health, 2026-11-23)
+_CODING_Q = re.compile(r"\b(?:coding|programming|software development|writing code)\b[^?]{0,30}\bexperience|experience\b[^?]{0,20}"
+                       r"\b(?:coding|programming|writing code)\b|\b(?:can|do) you (?:code|program)\b", re.I)
+_CODE_LANGS = re.compile(r"\b(?:python|sql|javascript|typescript|java|c\+\+|c#|ruby|swift|kotlin|golang|html|r(?= |,|$)|matlab|scala)\b", re.I)
+# "Do you have experience with Figma?": yes when the resume shows it; otherwise the person answers
+_EXPERIENCE_WITH = re.compile(r"^(?:do|have) you (?:have )?(?:any )?(?:professional |hands-on |prior |previous )?(?:experience|worked) "
+                              r"(?:with|using|in) ([a-z0-9+#./ &-]{2,40}?)\s*\?*$", re.I)
+
+
+def _shows_experience(q: str, profile: Profile) -> str | None:
+    """Yes to a question about experience the resume shows (a coding language for "coding experience", a named tool for
+    "experience with X"). Never No: something the resume leaves out may still be true, so the person answers that."""
+    known = " ".join(list(profile.skills) + [b for x in profile.experience for b in x.bullets])
+    if _CODING_Q.search(q):
+        return "Yes" if _CODE_LANGS.search(" ".join(profile.skills)) else None
+    m = _EXPERIENCE_WITH.search(q.strip())
+    if m and len(m.group(1).split()) <= 3:
+        thing = m.group(1).strip(" .")
+        return "Yes" if re.search(rf"(?<![a-z0-9]){re.escape(thing)}(?![a-z0-9])", known, re.I) else None
     return None
 
 
@@ -1179,12 +1251,52 @@ def _same_answer(label: str, saved: str) -> bool:
         return False
     if lab == ans or lab.startswith(ans + " "):
         return True
+    if lab in _SAME_AS.get(ans, []) or lab in _FALLBACK.get(ans, []):  # "Man" for "Male", "Asian" for "East Asian"
+        return True
+    # "Asian" is the box for a saved "East Asian": the box names the broader group the answer ends with. Never for an
+    # answer that says no ("I am not a protected veteran" is not the "Protected veteran" box).
+    if ans.endswith(" " + lab) and not _SAYS_NO.search(ans):
+        return True
     return ans in ("yes", "no") and lab.split()[0] == ans
 
 
 def plan_field(field: FormField, profile: Profile, answer_sheet: dict | None = None, url: str = "",
                standing: dict | None = None, us_role: bool = False, job: Experience | None = None,
                role_location: str = "") -> Action:
+    action = _plan_field(field, profile, answer_sheet, url, standing, us_role, job, role_location)
+    return _guess_no(field, action, standing) or action
+
+
+# The person's rule (2026-11-24, ServiceNow): a choice question Tailor cannot answer from what they saved gets its most
+# likely answer, "No" (standing answer "guess_unanswered": "No"). Disability and veteran status come from their own saved
+# answers. Never guessed: passwords, bot checks, signatures and agreements, and anything typed in words.
+_NO_OPTION = re.compile(r"^(?:no\b|none\b|n/?a\b|not applicable|i (?:do|have|am|did) not\b|i don['’]?t\b|never\b)", re.I)
+_NEVER_GUESS = {"credentials", "bot_check", "legal_attestation", "government_id", "compensation"}
+
+
+def _guess_no(field: FormField, action: Action, standing: dict | None) -> Action | None:
+    if action.kind != "needs_you" or norm(str((standing or {}).get("guess_unanswered") or "")) != "no":
+        return None
+    if action.category in _NEVER_GUESS or field.type in ("text", "textarea", "email", "tel", "number", "date", "file", "password"):
+        return None
+    if field.type == "checkbox" and not field.options:
+        return None  # one box: ticking it says yes to something
+    if re.search(r"\bsignature\b|i (?:certify|attest|agree|acknowledge|consent|declare)", field.label or "", re.I):
+        return None
+    why = "guessed No (your rule: unanswered choice questions get No); check it"
+    if field.type == "combobox" and not field.options:
+        return Action(field_id=field.id, kind="combobox", value="No", source="answer_sheet", reason=why)
+    opt = next((o for o in field.options or [] if _NO_OPTION.search((o.label or o.value or "").strip())), None)
+    if opt is None:
+        return None
+    kind = "combobox" if field.type == "combobox" else "select"
+    return Action(field_id=field.id, kind=kind, value=opt.label if kind == "combobox" else opt.value, source="answer_sheet",
+                  reason=why)
+
+
+def _plan_field(field: FormField, profile: Profile, answer_sheet: dict | None = None, url: str = "",
+                standing: dict | None = None, us_role: bool = False, job: Experience | None = None,
+                role_location: str = "") -> Action:
     if (own := _self_id_form_field(field, profile)) is not None:
         return own
     if (ties := _company_ties(field, profile, standing)) is not None:  # before the sensitive rules: "non-compete"
@@ -1327,6 +1439,57 @@ def _unlisted_school(school: str, options: list[FieldOption]) -> FieldOption | N
     return other[0] if len(other) == 1 else None
 
 
+_MONTHS_RE = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+
+
+def _month_year(text: str) -> tuple[int, int] | None:
+    m = re.search(_MONTHS_RE + r"\s+(?:\d{1,2},?\s+)?(\d{4})", text or "", re.I)
+    if m:
+        return int(m.group(2)), ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].index(m.group(1).lower()) + 1
+    m = re.search(r"\b(\d{1,2})/(\d{4})\b", text or "")
+    return (int(m.group(2)), int(m.group(1))) if m and 1 <= int(m.group(1)) <= 12 else None
+
+
+def threshold_answer(question: str, value: str) -> str | None:
+    """Yes or No to a question that compares the person's own date or number with a cutoff: "Is your graduation date in
+    or before June 2027?" (value "May 2027"), "Is your cumulative GPA at or above a 3.3?" (value "3.84"). None when
+    the question names no cutoff or the value cannot be compared (2026-11-22, Pathstone Partners)."""
+    q = (question or "").lower()
+    if (cut := re.search(r"\b(in or before|on or before|no later than|by|before|in or after|on or after|after)\s+(?:the\s+)?(?:end of\s+)?"
+                         + _MONTHS_RE + r"\s+(?:\d{1,2},?\s+)?\d{4}", q)):
+        mine, limit = _month_year(value), _month_year(q[cut.start():])
+        if not mine or not limit:
+            return None
+        word = cut.group(1)
+        if word in ("in or before", "on or before", "no later than", "by"):
+            ok = mine <= limit
+        elif word == "before":
+            ok = mine < limit
+        elif word in ("in or after", "on or after"):
+            ok = mine >= limit
+        else:
+            ok = mine > limit
+        return "Yes" if ok else "No"
+    num = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(?:/\s*\d+(?:\.\d+)?)?\s*", value or "")
+    cut = re.search(r"\b(at or above|at least|or (?:higher|above|greater)|minimum(?: of)?|above|over|greater than|"
+                    r"at or below|or (?:lower|below|less)|below|under|less than)\s+(?:an?\s+)?(\d+(?:\.\d+)?)", q) or \
+        re.search(r"\b(\d+(?:\.\d+)?)\s+(or (?:higher|above|greater|lower|below|less))\b", q)
+    if not num or not cut:
+        return None
+    a, b = cut.groups()
+    word, limit = (a, b) if not re.match(r"\d", a) else (b, a)
+    mine, limit = float(num.group(1)), float(limit)
+    if re.search(r"at or above|at least|higher|or above|greater$|minimum", word):
+        ok = mine >= limit
+    elif word in ("above", "over", "greater than"):
+        ok = mine > limit
+    elif re.search(r"at or below|lower|or below|or less", word):
+        ok = mine <= limit
+    else:
+        ok = mine < limit
+    return "Yes" if ok else "No"
+
+
 def _apply_value(field: FormField, key: str, value: str, source: str) -> Action:
     if field.type == "combobox" and key.endswith("_month") and value.isdigit() and 1 <= int(value) <= 12:
         value = _MONTH_NAMES_TITLE[int(value) - 1]  # a month list shows names ("May"), not numbers
@@ -1340,6 +1503,9 @@ def _apply_value(field: FormField, key: str, value: str, source: str) -> Action:
         if opt is None and key in ("edu_school", "current_school"):
             head = re.split(r"\s+(?:School|College) of\b", value)[0]  # "Ohio State University School of Information"
             opt = (match_option(head, field.options, key) if head != value else None) or _unlisted_school(value, field.options)
+        if opt is None and (yn := threshold_answer(field.label, value)) is not None:
+            # "Is your graduation date in or before June 2027?" with "May 2027", "GPA at or above a 3.3?" with "3.84"
+            opt = match_option(yn, field.options, "")
         if opt is None:
             return Action(field_id=field.id, kind="needs_you" if field.required else "skip",
                           reason=f"no option matches '{value}'")
@@ -1377,7 +1543,14 @@ def _entry_score(title: str, employer: str, x: Experience) -> int:
     return score
 
 
-def match_work_entries(fields: list[FormField], profile: Profile) -> tuple[dict[int, object], list[str]]:
+def _entry_start(text: str) -> tuple[int, int] | None:
+    """The year and month an entry's start box shows ("2023-06", "06/2023", "June 2023")."""
+    if m := re.match(r"^(\d{4})-(\d{2})", text or ""):
+        return int(m[1]), int(m[2])
+    return _month_year(text or "")
+
+
+def match_work_entries(fields: list[FormField], profile: Profile, reuse_old: bool = False) -> tuple[dict[int, object], list[str]]:
     """Which resume line each work entry on the page is, by what the site already put in it (Google fills the entries
     from the resume itself: in its own order, with projects among the jobs and employers misread). Returns
     {entry index: Experience | "project:<title>" | "unknown:<title>"} and notes for the person (jobs with no entry).
@@ -1386,12 +1559,14 @@ def match_work_entries(fields: list[FormField], profile: Profile) -> tuple[dict[
     for f in fields:
         if f.section != "experience":
             continue
-        e = entries.setdefault(f.section_index, {"title": "", "employer": ""})
+        e = entries.setdefault(f.section_index, {"title": "", "employer": "", "start": ""})
         key = resolve_key(f)
         if key == "job_title" and f.value.strip():
             e["title"] = f.value.strip()
         elif key == "job_employer" and f.value.strip():
             e["employer"] = f.value.strip()
+        elif key == "job_start_date" and f.value.strip() and has_answer(f):
+            e["start"] = f.value.strip()
     if not entries or not any(e["title"] or e["employer"] for e in entries.values()):
         return {}, []
     lines = list(profile.experience)
@@ -1408,9 +1583,27 @@ def match_work_entries(fields: list[FormField], profile: Profile) -> tuple[dict[
         x = lines[n]
         out[i] = x if x.kind == "job" else f"project:{x.title}"
         used.add(n)
+    # the same employer under an older title ("Lead Sales" at Acme Rental Group, Lenovo 2026-11-24): that employer's job,
+    # when it has one job left, or the one that started the same month
+    for i, e in sorted(entries.items()):
+        if i in out or not e["employer"]:
+            continue
+        same = [n for n, x in enumerate(lines) if n not in used and x.kind == "job" and x.employer and
+                norm(x.employer) == norm(e["employer"])]  # the whole name: "University of Michigan Recreation" is another employer
+        start = _entry_start(e["start"])
+        if len(same) > 1 and start:
+            same = [n for n in same if lines[n].start and (lines[n].start.year, lines[n].start.month) == start]
+        if len(same) == 1:
+            out[i] = lines[same[0]]
+            used.add(same[0])
     jobs_left = [x for n, x in enumerate(lines) if x.kind == "job" and n not in used]
     for i, e in sorted(entries.items()):
         if i in out:
+            continue
+        if reuse_old and jobs_left:
+            # the person's rule (2026-11-24): what Tailor knows replaces old entries a site kept ("Yohocare" from an
+            # older resume becomes a job of the current one) instead of adding new entries beside them
+            out[i] = jobs_left.pop(0)
             continue
         if e["title"] or e["employer"]:
             out[i] = f"unknown:{e['title'] or e['employer']}"
@@ -1454,7 +1647,8 @@ def _website_actions(fields: list[FormField], profile: Profile) -> dict[str, Act
     return out
 
 
-def entries_to_add(fields: list[FormField], profile: Profile, empty: set[str] | frozenset[str] = frozenset()) -> dict[str, int]:
+def entries_to_add(fields: list[FormField], profile: Profile, empty: set[str] | frozenset[str] = frozenset(),
+                   reuse_old: bool = False) -> dict[str, int]:
     """How many work and education entries the page lacks for the resume ({"experience": 3}): Workday starts with one
     of each, and the extension can press its Add button that many times. `empty`: sections the page shows with only an
     Add button (some Workday sites start with none, Huron 2026-10-28): every job and school is to be added."""
@@ -1471,7 +1665,7 @@ def entries_to_add(fields: list[FormField], profile: Profile, empty: set[str] | 
         if missing > 0:
             out["websites"] = missing
     if work:
-        matched, _ = match_work_entries(fields, profile)
+        matched, _ = match_work_entries(fields, profile, reuse_old)
         jobs = [x for x in profile.experience if x.kind == "job"]
         if matched:
             covered = {id(m) for m in matched.values() if isinstance(m, Experience)}
@@ -1489,7 +1683,8 @@ def entries_to_add(fields: list[FormField], profile: Profile, empty: set[str] | 
 def plan_fields_with_notes(fields: list[FormField], profile: Profile, answer_sheet: dict | None = None,
                            url: str = "", standing: dict | None = None,
                            us_role: bool = False, role_location: str = "") -> tuple[list[Action], list[str]]:
-    matched, notes = match_work_entries(fields, profile)
+    overwrite = _overwrites(standing)
+    matched, notes = match_work_entries(fields, profile, reuse_old=overwrite)
     # schools the page has no entry for (Google dropped the MBA): say so, the person adds one
     edu_first = {}
     for f in fields:
@@ -1502,7 +1697,7 @@ def plan_fields_with_notes(fields: list[FormField], profile: Profile, answer_she
         shown = {id(e) for e in (_edu_for(f, profile) for f in edu_first.values()) if e is not None}
         notes += [f"Add an education entry for {e.degree} at {_school_title(e.school)} (the site's Add button), then "
                   "click Fill this page again." for e in profile.education if id(e) not in shown]
-    add = entries_to_add(fields, profile)
+    add = entries_to_add(fields, profile, reuse_old=overwrite)
     if not matched and add.get("experience"):  # empty entries (Workday): fewer than the jobs
         jobs = [x for x in profile.experience if x.kind == "job"]
         n = len({f.section_index for f in fields if f.section == "experience"})
@@ -1547,13 +1742,21 @@ def plan_fields_with_notes(fields: list[FormField], profile: Profile, answer_she
         if f.type == "checkbox" and a.kind == "needs_you" and (f.name or f.context) in answered:
             actions[i] = Action(field_id=f.id, kind="skip", reason="answered by another box")
     _single_location_choice(fields, actions, profile)
-    _keep_what_is_there(fields, actions, url, rewrite=_reordered_entries(fields, profile))
+    # one address box and no box for the apartment: the whole line goes in it ("100 Example Ave, Apt 2B", 2026-11-24)
+    if getattr(profile, "address2", None) and not any(resolve_key(f) == "address2" for f in fields):
+        for i, a in enumerate(actions):
+            if a.kind == "fill" and a.reason == "address" and a.value == profile.address:
+                actions[i] = a.model_copy(update={"value": f"{profile.address}, {profile.address2}"})
+    _keep_what_is_there(fields, actions, url, rewrite=_reordered_entries(fields, profile), overwrite=overwrite)
     return actions, notes
 
 
 # a dropdown's "nothing chosen yet" entries
 _PLACEHOLDER = re.compile(r"^(?:|select|select one|select\.\.\.|choose|choose one|please select|please choose|-+|--.*|mm|dd|yyyy|month|"
                           r"day|year|none selected|not selected|\(select\))$", re.I)
+
+
+_ADDRESS_KEYS = {"address", "address2", "address_line1", "city", "state", "postal_code", "zip"}
 
 
 def has_answer(field: FormField) -> bool:
@@ -1563,6 +1766,9 @@ def has_answer(field: FormField) -> bool:
         return v == "true"
     if not v or v == (field.placeholder or "").strip():
         return False
+    if field.type in ("month", "date") and field.section in ("experience", "education") and \
+            v.startswith(date.today().strftime("%Y-%m")):
+        return False  # an entry's date the site set to this month by default (Lenovo, 2026-11-24): not an answer
     if field.type in ("select", "combobox") and field.options:
         label = next((o.label for o in field.options if o.value == v), None)
         if label is None and field.type == "select":
@@ -1572,7 +1778,14 @@ def has_answer(field: FormField) -> bool:
     return not _PLACEHOLDER.match(norm(v))
 
 
-def _keep_what_is_there(fields: list[FormField], actions: list[Action], url: str = "", rewrite: set[int] = frozenset()) -> None:
+def _overwrites(standing: dict | None) -> bool:
+    """The person's rule (2026-11-24): "the current info it has should overwrite the old", on every site. Standing
+    answer "overwrite_site_values": "Yes"."""
+    return norm(str((standing or {}).get("overwrite_site_values") or "")) == "yes"
+
+
+def _keep_what_is_there(fields: list[FormField], actions: list[Action], url: str = "", rewrite: set[int] = frozenset(),
+                        overwrite: bool = False) -> None:
     """A box that already holds an answer is never written over (L.E.K.'s Oleeo, 2026-10-13: every save reloads the
     step, and the fill on arrival put back Tailor's values over the person's corrections). Google Careers' work and
     school entries are the exception: Google fills them from the resume itself, not always rightly, and Tailor fixes
@@ -1585,6 +1798,18 @@ def _keep_what_is_there(fields: list[FormField], actions: list[Action], url: str
             continue
         if f.section == "education" and f.section_index in rewrite:  # an entry out of the person's order
             continue
+        if overwrite:
+            continue  # what Tailor knows replaces what the site kept
+        key = resolve_key(f)
+        have = (f.value or "").strip()
+        if key in _ADDRESS_KEYS and a.kind == "fill" and a.value:
+            parts = [x.strip() for x in have.split(",")]
+            if len(parts) == 2 and parts[0] and norm(parts[0]) == norm(parts[1]):
+                continue  # "19950 Bella Vista, 19950 Bella Vista" (Lenovo, 2026-11-24): the site doubled it; the saved one goes in
+            if norm(a.value) not in norm(have) and norm(have) not in norm(a.value):
+                actions[i] = Action(field_id=f.id, kind="needs_you", reason=f"the page says '{have}', your profile says "
+                                    f"'{a.value}': check which this form should have")
+                continue
         actions[i] = Action(field_id=f.id, kind="skip", reason="already answered: kept as it is")
 
 

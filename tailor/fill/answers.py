@@ -59,7 +59,12 @@ BEYOND_RESUME = re.compile(
     r"outside (?:of )?(?:work|your (?:resume|cv|job))|beyond your (?:resume|cv)|fun fact|\bhobb(?:y|ies)\b|"
     r"(?:in|with) your (?:free|spare) time|for fun\b|\bfavou?rite\b|\bsuper ?power\b|\bpet peeve|\blast book\b|"
     r"\bmost (?:memorable|embarrassing)\b|something (?:about you )?(?:we|that) (?:wouldn['’]?t|won['’]?t|can['’]?t|"
-    r"don['’]?t) (?:know|find|learn|see)", re.I)
+    r"don['’]?t) (?:know|find|learn|see)|"
+    # what the person is willing to do or where they stand now, not what the resume shows (Palantir, 2026-11-24: the
+    # model made up business trips to answer "Are you supportive of the travel advertised?")
+    r"\b(?:supportive of|comfortable with|open to|willing to|interest in) (?:the |frequent |any )?(?:\w+ )?"
+    r"(?:travel|relocat|compensation|salary|pay|commut|on-?site|in[- ]office|hybrid)|"
+    r"\b(?:currently )?reside in|\bactively interviewing|other (?:offers|considerations)|timeline to (?:have|make) a (?:final )?decision", re.I)
 BEYOND_RESUME_ASK = ("only you know this (it is about you beyond your resume): type what to say in the Tailor chat, "
                      "then click Write it")
 
