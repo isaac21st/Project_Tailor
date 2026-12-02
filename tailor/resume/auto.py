@@ -47,6 +47,8 @@ DEFAULT_PROTECT: tuple[str, ...] = ()
 _RULES: contextvars.ContextVar[TailoringRules] = contextvars.ContextVar("tailoring_rules", default=NO_RULES)
 # the role type the person chose for this job on the Desk (a career track id, 2026-12-01); "" lets the posting decide
 _TRACK: contextvars.ContextVar[str] = contextvars.ContextVar("tailoring_track", default="")
+# the person's detailed instructions, read into choices (instructions.py, 2026-12-02)
+_PLAN: contextvars.ContextVar = contextvars.ContextVar("tailoring_plan", default=None)
 
 
 
@@ -243,6 +245,8 @@ class TailorReport:
     summary_line: str = ""
     better_proposals: int = 0  # bullets with a proposed (not yet approved) wording that fits this posting better
     ai_keywords: list[str] = field(default_factory=list)  # keywords AI wordings put into bullets on the page
+    followed: list[str] = field(default_factory=list)  # what the person's instructions changed (instructions.py)
+    not_followed: list[str] = field(default_factory=list)  # ... and what they asked that was not done, and why
     in_bullets: list[str] = field(default_factory=list)  # the posting's skills and industry terms said in bullets, in context
     allowed_terms: list[str] = field(default_factory=list)  # what the truth check let in: the added skills
     summary_terms: list[str] = field(default_factory=list)  # ... and the words only the summary line may use
@@ -275,6 +279,10 @@ class TailorReport:
                         "this posting better: approve them on the Desk (Wordings)")
         if self.trimmed:
             bits.append("trimmed: " + "; ".join(self.trimmed))
+        if self.followed:
+            bits.insert(0, "your instructions: " + "; ".join(self.followed))
+        if self.not_followed:
+            bits.append("not done (Tailor uses only your own resume's words): " + "; ".join(self.not_followed))
         ats = f"ATS match {self.ats_before}% -> {self.ats_after}%. " if self.ats_after else ""
         return ats + "Tailored to this posting (" + ", ".join(self.top_concepts(3)) + "): " + " | ".join(bits)
 
@@ -288,7 +296,7 @@ class TailorReport:
             "ats_before": self.ats_before, "ats_after": self.ats_after, "keywords_added": self.keywords_added,
             "missing_keywords": self.missing_keywords, "summary_line": self.summary_line,
             "better_proposals": self.better_proposals, "ai_keywords": self.ai_keywords, "in_bullets": self.in_bullets,
-            "pages": self.pages, "fits": self.fits,
+            "pages": self.pages, "fits": self.fits, "followed": self.followed, "not_followed": self.not_followed,
         }
 
 
@@ -635,13 +643,19 @@ class Selection:
 
 def _choose(prepared: Resume, vec: dict[str, float], job: CleanJob, prefer: tuple[str, ...] = ()) -> Selection:
     proj = _proj(prepared)
+    plan = _PLAN.get()
     scored = []
     for i, e in enumerate(proj.entries if proj else []):
         # a project the person's target for this kind of role names leads when it is about as relevant as another
         lift = 1.15 if any(p.lower() in e.title.lower() for p in prefer) else 1.0
-        scored.append((_relevance(vec, _entry_text(e)) * lift - i * 0.001, e.title))
+        s = _relevance(vec, _entry_text(e)) * lift - i * 0.001
+        if plan is not None and e.title in plan.lead:  # the person asked for it: it leads, in their order
+            s += 1000 - 10 * plan.lead.index(e.title)
+        elif plan is not None and e.title in plan.skip:
+            s -= 1000
+        scored.append((s, e.title))
     scored.sort(key=lambda x: -x[0])
-    keep = [t for _, t in scored[:MAX_PROJECTS]]
+    keep = [t for s, t in scored[:MAX_PROJECTS] if s > -500]  # a project the person asked to leave off never shows
     dropped = [(t, round(s, 2)) for s, t in scored[MAX_PROJECTS:]]
     scores = {t: round(s, 2) for s, t in scored}
 
@@ -651,6 +665,8 @@ def _choose(prepared: Resume, vec: dict[str, float], job: CleanJob, prefer: tupl
         score = _relevance(vec, f"{ln.label} {ln.text}") - i * 0.001
         if ln.label.strip().lower() == "awards":
             score = -1.0  # never leads
+        if plan is not None and ln.label in plan.skills_first:
+            score = 1000 - 10 * plan.skills_first.index(ln.label)
         lines.append((score, ln.label))
     lines.sort(key=lambda x: -x[0])
 
@@ -916,13 +932,19 @@ def tailor_resume(base: Resume, job_text: str, *, title: str = "", settings: Set
                   out_pdf: Path | None = None, work_dir: Path | None = None,
                   protect: tuple[str, ...] = DEFAULT_PROTECT, client=None, instruction: str = "",
                   bank: dict | None = None, summary: bool | None = None, _baseline: bool = True,
-                  ai_wordings: bool = True, track_id: str = "") -> TailorResult:
+                  ai_wordings: bool = True, track_id: str = "", plan_client=None) -> TailorResult:
     """With a model `client`, also re-word the shown bullets in the posting's language (rewrite.py), steered by the
     person's `instruction` from the chat box. Without one, rules only. `ai_wordings`: the AI keyword wordings
     (wordings.py) may compete with the person's own; when one is used, the version without them is made too, and the
     better keyword match wins (a longer bullet can push a keyword off the page)."""
     rules = load_rules((settings or load_settings()).profile_dir)
     token, track_token = _RULES.set(rules), _TRACK.set(track_id or "")
+    plan = None
+    if instruction.strip():  # `plan_client` reads the instructions; it never writes resume text
+        from .instructions import plan_for
+
+        plan = plan_for(instruction, base, plan_client, (settings or load_settings()).data_dir)
+    plan_token = _PLAN.set(plan)
     try:
         return _tailor_with_rules(base, job_text, rules, title=title, settings=settings, out_pdf=out_pdf,
                                   work_dir=work_dir, protect=protect or rules.protect, client=client,
@@ -931,6 +953,7 @@ def tailor_resume(base: Resume, job_text: str, *, title: str = "", settings: Set
     finally:
         _RULES.reset(token)
         _TRACK.reset(track_token)
+        _PLAN.reset(plan_token)
 
 
 def _tailor_with_rules(base: Resume, job_text: str, rules: TailoringRules, *, title: str, settings, out_pdf, work_dir,
@@ -982,12 +1005,17 @@ def _tailor_once(base: Resume, job_text: str, *, title: str = "", settings: Sett
         chosen = next((t for t in career.tracks if t.id == _TRACK.get()), None) if _TRACK.get() else None
         track = chosen or best_track(career, title, body[:1500], body)[0]
         vec, prefer = emphasized(vec, track), tuple(track.evidence) if track else ()
+    plan = _PLAN.get()
+    if plan is not None:  # what the person's instructions ask to weigh more (only themes the posting has)
+        vec = {c: v * 1.5 if c in plan.emphasize else v for c, v in vec.items()}
 
     kw = extract_keywords(job, title)
     # "before" is what would have been sent without tailoring: the one-page default resume (the full base resume is
     # longer than a page and is never uploaded as it is)
     report.ats_before = score(resume_text(_default_for_scoring(base, settings, work_dir) if _baseline else base), kw).percent
     use_summary = _summary_wanted(settings) if summary is None else summary
+    if plan is not None and plan.headline and summary is None:
+        use_summary = plan.headline == "on"
     confirmed = confirmed_skills(settings)
 
     final = steps = sel = None
@@ -1042,6 +1070,11 @@ def _tailor_once(base: Resume, job_text: str, *, title: str = "", settings: Sett
         return TailorResult(None, report)
 
     report.applied = True
+    if plan is not None:
+        shown_titles = {e.title for s in final.sections for e in s.entries}
+        report.followed = [f for f in plan.followed() if not f.startswith("led with")] + \
+            (["led with " + ", ".join(t for t in plan.lead if t in shown_titles)] if any(t in shown_titles for t in plan.lead) else [])
+        report.not_followed = list(plan.unmet) + [f"{t}: no room on the one page" for t in plan.lead if t not in shown_titles]
     report.education_first, report.education_reason = sel.edu_first, sel.edu_reason
     report.projects = [(t, sel.project_scores.get(t, 0.0)) for t in sel.projects if _find_entry(final, t)]
     report.dropped_projects = list(sel.dropped) + [(s.where, sel.project_scores.get(s.where, 0.0)) for s in steps if s.kind == "project"]

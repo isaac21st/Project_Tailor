@@ -126,15 +126,15 @@ class PatchRequest(BaseModel):
     notes: str | None = Field(default=None, max_length=2000)
     # the job's plan (2026-12-01): role type (a career track id, "" = from the posting), goals, dates
     track: str | None = Field(default=None, max_length=40)
-    resume_goal: str | None = Field(default=None, max_length=1000)
-    cover_goal: str | None = Field(default=None, max_length=1000)
+    resume_goal: str | None = Field(default=None, max_length=plans.GOAL_MAX)
+    cover_goal: str | None = Field(default=None, max_length=plans.GOAL_MAX)
     deadline: str | None = Field(default=None, max_length=10)
     follow_up: str | None = Field(default=None, max_length=10)
     interviews: list[plans.Interview] | None = Field(default=None, max_length=20)
 
 
 class TailorAsk(BaseModel):
-    instruction: str = Field(default="", max_length=300)
+    instruction: str = Field(default="", max_length=4000)
 
 
 # ----------------------------------------------------------------------------------------------- reading postings
@@ -839,7 +839,8 @@ def register_desk(app: FastAPI, settings: Settings, require_token, run_tailor, b
         out = []
         for t in plans.tracks_of(career):
             mine = [p for p in items if p["role_type"]["id"] == t.id]
-            out.append({"id": t.id, "name": t.name, "positioning": getattr(t, "positioning", ""),
+            out.append({"id": t.id, "name": t.name, "positioning": getattr(t, "positioning", ""), "custom": t.custom,
+                        "keywords": list(t.role_terms), "lead_with": list(t.evidence), "emphasize": list(t.emphasize),
                         "resume_goal": goals.get(t.id, {}).get("resume_goal", ""),
                         "cover_goal": goals.get(t.id, {}).get("cover_goal", ""),
                         "jobs": len(mine), "by_stage": {st: sum(p.get("stage") == st for p in mine) for st in STAGES}})
@@ -854,6 +855,96 @@ def register_desk(app: FastAPI, settings: Settings, require_token, run_tailor, b
         goals[tid] = {"resume_goal": plans.clean_goal(body.resume_goal), "cover_goal": plans.clean_goal(body.cover_goal)}
         plans.save_track_goals(settings.data_dir, goals)
         return {"id": tid, **goals[tid]}
+
+    def _save_career_raw(raw: dict) -> None:
+        parsed = CareerProfile.model_validate(raw)  # refuses anything the tailoring could not read
+        path = career_path(settings)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            path.with_suffix(".previous.json").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        path.write_text(json.dumps(parsed.model_dump(), indent=1, ensure_ascii=False), encoding="utf-8")
+
+    def _career_raw() -> dict:
+        path = career_path(settings)
+        try:
+            return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        except ValueError:
+            raise HTTPException(status_code=409, detail="career_profile.json cannot be read; fix it on My info first")
+
+    def _role_fields(t: dict, body: plans.RoleTypeIn) -> None:
+        from ..resume.instructions import THEMES
+
+        clean = lambda xs: [x.strip()[:80] for x in xs if isinstance(x, str) and x.strip()]  # noqa: E731
+        if body.name is not None:
+            if not body.name.strip():
+                raise HTTPException(status_code=422, detail="a role type needs a name")
+            t["name"] = body.name.strip()
+        if body.keywords is not None:
+            t["role_terms"] = [k.lower() for k in clean(body.keywords)]
+        if body.lead_with is not None:
+            t["evidence"] = clean(body.lead_with)
+        if body.emphasize is not None:
+            bad = [e for e in body.emphasize if e not in THEMES]
+            if bad:
+                raise HTTPException(status_code=422, detail=f"unknown theme: {', '.join(bad)}")
+            t["emphasize"] = list(dict.fromkeys(body.emphasize))
+
+    def _save_goals(tid: str, body: plans.RoleTypeIn) -> None:
+        goals = plans.load_track_goals(settings.data_dir)
+        g = goals.setdefault(tid, {"resume_goal": "", "cover_goal": ""})
+        for k in ("resume_goal", "cover_goal"):
+            if getattr(body, k) is not None:
+                g[k] = plans.clean_goal(getattr(body, k))
+        plans.save_track_goals(settings.data_dir, goals)
+
+    @app.post("/api/desk/tracks", dependencies=auth)
+    def add_track(body: plans.RoleTypeIn) -> dict:
+        """A new role type the person pursues: its name, the title words that mark it, what to lead with, and detailed
+        resume and cover-letter instructions for every job of this type."""
+        if not (body.name or "").strip():
+            raise HTTPException(status_code=422, detail="a role type needs a name")
+        raw = _career_raw()
+        tracks = raw.setdefault("tracks", [])
+        t = {"id": plans.slug(body.name, {x.get("id") for x in tracks}), "name": "", "kind": "adjacent",
+             "priority": len(tracks) + 1, "custom": True}
+        _role_fields(t, body)
+        tracks.append(t)
+        _save_career_raw(raw)
+        _save_goals(t["id"], body)
+        return next(x for x in list_tracks() if x["id"] == t["id"])
+
+    @app.patch("/api/desk/tracks/{tid}", dependencies=auth)
+    def edit_track(tid: str, body: plans.RoleTypeIn) -> dict:
+        raw = _career_raw()
+        t = next((x for x in raw.get("tracks", []) if x.get("id") == tid), None)
+        if t is None:
+            raise HTTPException(status_code=404, detail="no such role type")
+        _role_fields(t, body)
+        _save_career_raw(raw)
+        _save_goals(tid, body)
+        return next(x for x in list_tracks() if x["id"] == tid)
+
+    @app.delete("/api/desk/tracks/{tid}", dependencies=auth)
+    def delete_track(tid: str) -> dict:
+        """Only a role type made on the Desk; jobs set to it go back to the type their posting reads as."""
+        raw = _career_raw()
+        t = next((x for x in raw.get("tracks", []) if x.get("id") == tid), None)
+        if t is None:
+            raise HTTPException(status_code=404, detail="no such role type")
+        if not t.get("custom"):
+            raise HTTPException(status_code=409, detail="this role type comes from your career profile; edit it on My info")
+        raw["tracks"] = [x for x in raw["tracks"] if x.get("id") != tid]
+        _save_career_raw(raw)
+        goals = plans.load_track_goals(settings.data_dir)
+        goals.pop(tid, None)
+        plans.save_track_goals(settings.data_dir, goals)
+        with store.lock:
+            items = store.load()
+            for p in items:
+                if p.get("track") == tid:
+                    p["track"] = ""
+            store.save(items)
+        return {"deleted": tid}
 
     @app.get("/api/desk/upcoming", dependencies=auth)
     def get_upcoming(days: int = 21) -> list[dict]:

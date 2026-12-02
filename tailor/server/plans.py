@@ -28,9 +28,22 @@ class Interview(BaseModel):
     note: str = Field(default="", max_length=200)
 
 
+GOAL_MAX = 4000  # detailed instructions are welcome (2026-12-02)
+
+
 class TrackGoals(BaseModel):
-    resume_goal: str = Field(default="", max_length=1000)
-    cover_goal: str = Field(default="", max_length=1000)
+    resume_goal: str = Field(default="", max_length=GOAL_MAX)
+    cover_goal: str = Field(default="", max_length=GOAL_MAX)
+
+
+class RoleTypeIn(BaseModel):
+    """A role type the person pursues, made or changed on the Desk."""
+    name: str | None = Field(default=None, max_length=80)
+    keywords: list[str] | None = Field(default=None, max_length=30)  # job-title words that mark this kind of role
+    lead_with: list[str] | None = Field(default=None, max_length=10)  # resume entries to lead with, best first
+    emphasize: list[str] | None = Field(default=None, max_length=13)  # themes (instructions.THEMES) to weigh more
+    resume_goal: str | None = Field(default=None, max_length=GOAL_MAX)
+    cover_goal: str | None = Field(default=None, max_length=GOAL_MAX)
 
 
 def iso_day(value: str, what: str) -> str:
@@ -181,8 +194,18 @@ def plan_flags(p: dict, today: date | None = None) -> list[dict]:
     return out
 
 
-_SPACE = re.compile(r"\s+")
+_SPACE = re.compile(r"[ \t]+")
 
 
 def clean_goal(text: str) -> str:
-    return _SPACE.sub(" ", (text or "").strip())
+    """Extra spaces go; the person's lines and blank lines between points stay (detailed instructions are lists)."""
+    lines = [_SPACE.sub(" ", ln).strip() for ln in (text or "").replace("\r", "").split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def slug(name: str, taken: set[str]) -> str:
+    base = re.sub(r"[^a-z0-9]+", "_", (name or "").lower()).strip("_")[:30] or "role"
+    out, n = base, 2
+    while out in taken:
+        out, n = f"{base}_{n}", n + 1
+    return out
