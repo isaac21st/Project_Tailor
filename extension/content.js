@@ -1757,7 +1757,7 @@
   // different ones, "Next" and "Continue", is not a clear step button: nothing is pressed).
   function nextButton() {
     if (isWorkday()) {
-      const b = document.querySelector("[data-automation-id='pageFooterNextButton']");
+      const b = document.querySelector("[data-automation-id='pageFooterNextButton'], [data-automation-id='bottom-navigation-next-button']");
       if (b && isVisible(b) && !b.disabled) return b;  // else: a Workday page without its usual footer, found below
     }
     if (NO_AUTO_NEXT.test(location.hostname)) return null;
@@ -2298,6 +2298,40 @@
     return String(h);
   }
 
+  // The boxes the site marked as wrong or missing, by their questions (Workday puts the message in the box's own field)
+  function errorFields() {
+    const out = [];
+    for (const m of document.querySelectorAll("[data-automation-id='errorMessage'], [aria-invalid='true']")) {
+      if (!isVisible(m) || m.closest("#tailor-panel-host")) continue;
+      const box = m.closest("[data-automation-id^='formField'], fieldset, [role='group']");
+      const lab = box && box.querySelector("label, legend, [id$='lab'], span");
+      const name = clean(lab ? lab.textContent : "").replace(/\*+$/, "").slice(0, 80);
+      if (name && !out.includes(name)) out.push(name);
+    }
+    return out;
+  }
+  const errorStatus = () => {
+    const names = errorFields();
+    return "The page says something on this step is missing or wrong" + (names.length ? ": " + names.slice(0, 4).join("; ") +
+      (names.length > 4 ? ` and ${names.length - 4} more` : "") : "") + ". Fix it and Tailor goes on to the next step by itself.";
+  };
+  // the person fixes the step, then Tailor goes on by itself (2026-12-01: "make it hit the next page automatically").
+  // true: try Next again; false: the step changed some other way, or 10 minutes passed
+  async function waitForFix() {
+    const startUrl = location.href, startStep = activeStepName(), mine = ++waiting;
+    let snap = formSnapshot(), changedAt = 0;
+    for (let i = 0; i < 300; i++) {  // up to 10 minutes
+      await sleep(2000);
+      if (mine !== waiting || location.href !== startUrl || activeStepName() !== startStep) return false;
+      const now = formSnapshot();
+      if (now !== snap) { snap = now; changedAt = Date.now(); }
+      if (!pageErrors()) { await sleep(1500); if (!pageErrors()) return true; }
+      // an error mark the site leaves up after the fix: the person changed something and stopped for 8 s, so try
+      if (changedAt && Date.now() - changedAt >= 8000) return true;
+    }
+    return false;
+  }
+
   async function maybeGoNext(result) {
     const p = panel;
     if (!p || !result || !result.ok) return;
@@ -2316,20 +2350,8 @@
     // an error can flash while a date is typed or a box hides (Huron, 2026-10-28): look again before stopping
     if (pageErrors()) await sleep(1500);
     if (pageErrors()) {
-      // the person fixes it, then Tailor goes on by itself (2026-12-01: "make it hit the next page automatically")
-      setStatus("The page shows an error on this step: fix it and Tailor goes on to the next step by itself.");
-      const startUrl = location.href, startStep = activeStepName(), mine = ++waiting;
-      let snap = formSnapshot(), changedAt = 0;
-      for (let i = 0; i < 300; i++) {  // up to 10 minutes
-        await sleep(2000);
-        if (mine !== waiting || location.href !== startUrl || activeStepName() !== startStep) return;
-        const now = formSnapshot();
-        if (now !== snap) { snap = now; changedAt = Date.now(); }
-        if (!pageErrors()) { await sleep(1500); if (!pageErrors()) break; }
-        // an error mark the site leaves up after the fix: the person changed something and stopped for 20 s, so try
-        if (changedAt && Date.now() - changedAt >= 20000) break;
-        if (i === 299) return;
-      }
+      setStatus(errorStatus());
+      if (!(await waitForFix())) return;
     }
     const flow = (await chrome.storage.local.get("autoFlow").catch(() => ({}))).autoFlow || {};
     const steps = flow.host === location.hostname && Date.now() - (flow.at || 0) < FLOW_MS ? (flow.steps || 0) : 0;
@@ -2362,8 +2384,18 @@
     // a step that loads as a new page (not a single-page app) carries on there: same site, for a few minutes
     await chrome.storage.local.set({ autoFlow: { host: location.hostname, at: Date.now(), steps: steps + 1, nextAt: Date.now() } }).catch(() => {});
     btn.click();  // the step's own Next button, checked right above: never Submit, never on Review
+    const pressedUrl = location.href, pressedStep = activeStepName();
     for (let i = 0; i < 24; i++) {  // the new step is filled by maybeNewStep once its fields appear
       await sleep(500);
+      // the site said no: the same step, now with its error marks (2026-12-08, the Workday course: the banner changed
+      // the page, was taken for a new step, and the flow stopped for good). Say what is missing, wait for the fix, go on.
+      if (location.href === pressedUrl && activeStepName() === pressedStep && pageErrors()) {
+        await sleep(1200);
+        if (!pageErrors() || location.href !== pressedUrl || activeStepName() !== pressedStep) continue;
+        setStatus(errorStatus());
+        if (await waitForFix()) return maybeGoNext({ ok: true, filled: 0, requiredNeeds: 0, review: [] });
+        return;
+      }
       if (where() !== before) {
         await sleep(900);
         if (onReviewStep()) await announceReview();  // a Review page has nothing to fill: say so here
