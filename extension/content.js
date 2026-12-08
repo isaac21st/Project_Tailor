@@ -710,7 +710,10 @@
       const item = d.closest("[role='option'], [data-uxi-widget-type='selectinputlistitem']");
       return item && clean(item.textContent).toLowerCase() === clean(wanted).toLowerCase();
     })) return;
-    const tries = [...new Set([wanted, wanted.split(",")[0], wanted.split(/\s+/).slice(-2).join(" ")].map(clean).filter((x) => x.length > 1))];
+    // then each word on its own (Guidehouse, 2026-12-03: no "Business Administration", but "Business" finds it; no
+    // "History", but "History and Archaeology"): the server takes only an option that says the same thing
+    const words = clean(wanted).split(/[\s,/&()-]+/).filter((w) => w.length > 3 && !/^(?:and|the|with|general|studies)$/i.test(w));
+    const tries = [...new Set([wanted, wanted.split(",")[0], wanted.split(/\s+/).slice(-2).join(" "), ...words].map(clean).filter((x) => x.length > 1))];
     for (const query of tries) {
       // a list still open (this box's or the one before) keeps showing its A-Z options and the search never runs
       // (Huron, 2026-10-28): close it first, then a whole Enter press (down, press, up) runs the search
@@ -757,7 +760,22 @@
     setNative(input, ""); fire(input, ["input"]);
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     if (await browseWorkdayPrompt(input, wanted, key)) return;
-    throw new Error("Workday's list has nothing for '" + wanted + "': pick it yourself");
+    learnWhenPicked(input, wanted, key);
+    throw new Error("Workday's list has nothing for '" + wanted + "': pick it yourself (Tailor remembers your pick for next time)");
+  }
+
+  // The person picks by hand where Tailor could not: that pick is sent to the server and tried first on the next site
+  // (2026-12-03). Only the tag that appears in this same box is read; nothing is pressed.
+  function learnWhenPicked(input, wanted, key) {
+    const before = tagsOf(input).map((x) => clean(x.textContent));
+    let n = 0;
+    const timer = setInterval(() => {
+      if (++n > 300 || !input.isConnected) { clearInterval(timer); return; }  // up to 10 minutes
+      const now = tagsOf(input).map((x) => clean(x.textContent)).filter((x) => x && !before.includes(x));
+      if (!now.length) return;
+      clearInterval(timer);
+      send({ type: "learn_pick", payload: { value: wanted, key: key || "", label: now[0].slice(0, 300) } }).catch(() => {});
+    }, 2000);
   }
 
   // A Workday list in categories (Huron's "How Did You Hear About Us?", 2026-10-28: LinkedIn sits under a category and
@@ -1306,7 +1324,7 @@
   }
   const loadedPrefs = chrome.storage.local.get(["fillItems", "tailorPaused"]).then((s) => {
     fillItems = s.fillItems || {};
-    paused = s.tailorPaused === true;
+    paused = s.tailorPaused === location.hostname;  // a pause holds on the site it was pressed on only (2026-12-03)
     showPaused();
   }).catch(() => {});
 
@@ -1358,10 +1376,8 @@
             <div class="note">Untick anything you want to fill yourself. Kept for every application.</div><div id="items"></div></details>
           <label class="note" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="autofill" checked>
             Fill automatically when an application opens</label>
-          <label class="note" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="autostep" checked>
-            Fill each new step after I click Next</label>
-          <label class="note" id="autonextrow" style="display:none;gap:6px;align-items:center"><input type="checkbox" id="autonext" checked>
-            Go to the next step for me (stops at Review, never submits)</label>
+          <div class="note">Tailor fills each step and goes to the next one by itself on every site (built in, always
+            on). It stops at Review and never presses Submit unless you turn on Submit for me.</div>
           <div class="row" id="stoprow" style="display:none"><button id="stopnext" class="secondary">Stop: stay on this step</button></div>
           <div id="reviewlist" class="note" style="display:none;margin:8px 0;padding:8px;border:1px solid #f59e0b;border-radius:8px;background:#fffbeb"></div>
           <div class="row" id="queuerow" style="display:none"><button id="queuenext" class="secondary">I submitted it: open the next application</button></div>
@@ -1394,7 +1410,7 @@
     root.getElementById("rescan").addEventListener("click", () => run());
     root.getElementById("pause").addEventListener("click", async () => {
       paused = !paused;
-      await chrome.storage.local.set({ tailorPaused: paused }).catch(() => {});
+      await chrome.storage.local.set({ tailorPaused: paused ? location.hostname : false }).catch(() => {});
       showPaused();
       if (paused) { cancelNext = false; setStatus("Paused: Tailor stops filling and does not go to the next step. Press Resume to carry on."); return; }
       setStatus("Resumed.");
@@ -1435,12 +1451,9 @@
     const auto = root.getElementById("autofill");
     chrome.storage.local.get("autoFill").then((s) => { auto.checked = s.autoFill !== false; }).catch(() => {});
     auto.addEventListener("change", () => chrome.storage.local.set({ autoFill: auto.checked }).catch(() => {}));
-    {  // every site with steps (2026-10-06); on a one-page form it only says when the page is ready to submit
-      root.getElementById("autonextrow").style.display = "flex";
-      const box = root.getElementById("autonext");
-      chrome.storage.local.get("autoNext").then((s) => { box.checked = s.autoNext !== false; }).catch(() => {});
-      box.addEventListener("change", () => chrome.storage.local.set({ autoNext: box.checked }).catch(() => {}));
-    }
+    // Going to the next step is built in and always on (2026-12-07, the person: "it needs to be able to hit next page on
+    // any page it comes across. this needs to be a non-negotiable built in feature"). No setting turns it off; Pause
+    // (this site) and "Stop: stay on this step" (this one step) are the person's own presses.
     chrome.storage.local.get("autoSubmit").then((s) => {
       if (s.autoSubmit === true) root.getElementById("submitnote").firstChild.textContent =
         "Submit for me is on: when everything is filled it submits after a 10-second countdown you can stop. Change it in Options. ";
@@ -1731,27 +1744,40 @@
   // button whose whole text is one of these words, never one that also says submit/apply/send/finish/confirm/sign.
   // "Next: Questions", "Continue to Review", "Save & Next", "Go to next step" (2026-11-22: more of the wordings sites use;
   // anything with submit/apply/send words is still never pressed, see NEVER_PRESS)
-  const NEXT_TEXT = /^(?:save (?:and|&) (?:continue|next|proceed)|next|next step|next page|next section|go to (?:the )?next step|continue|continue application|continue to (?:the )?(?:next step|next page|next section|review|questions|[a-z][a-z ]{2,30})|proceed|proceed to (?:the )?(?:next step|review)|(?:next|continue)\s*[:\-–]\s*[a-z][a-z &]{2,30}|review|review application|review (?:my|your) application)$/i;
+  const NEXT_TEXT = /^(?:save (?:and|&) (?:continue|next|proceed)|next|next step|next page|next section|go to (?:the )?next step|continue|continue application|continue to (?:the )?(?:next step|next page|next section|review|questions|[a-z][a-z ]{2,30})|proceed|proceed to (?:the )?(?:next step|review)|(?:next|continue)\s*[:\-–]\s*[a-z][a-z &]{2,30}|review|review application|review (?:my|your) application|next question|save (?:and|&) go on|go on|weiter|suivant|siguiente|avanti|volgende)$/i;
   const NEVER_PRESS = /submit|apply|send|finish|confirm|sign|delete|remove|withdraw|cancel|previous|back|exit|draft|later|upload/i;
   const FINAL_TEXT = /^(?:submit|submit application|submit my application|submit your application|send application|send|apply|apply now|finish|complete|complete application)$/i;
   const isWorkday = () => /(?:^|\.)myworkdayjobs\.com$|(?:^|\.)myworkday\.com$|(?:^|\.)myworkdaysite\.com$/.test(location.hostname);
   const activeStepName = () => clean((document.querySelector("[data-automation-id='progressBarActiveStep']") || {}).innerText || "");
   const stepWords = (b) => clean((b.tagName === "INPUT" ? b.value : b.textContent) || b.getAttribute("aria-label") || "").replace(/\s*[›»→>]+$/, "").replace(/^[‹«←<]+\s*/, "");
   // older systems (Taleo) draw the step button as <input type="button" value="Save and Continue">
-  const isStepControl = (b) => b.tagName === "BUTTON" || b.getAttribute("role") === "button" || (b.tagName === "INPUT" && b.type === "button");
+  const isStepControl = (b) => b.tagName === "BUTTON" || b.getAttribute("role") === "button" || b.tagName === "A" ||
+    (b.tagName === "INPUT" && (b.type === "button" || b.type === "submit"));
   // The step's own button: Workday's footer button, elsewhere the one visible button with Next-type words (two
   // different ones, "Next" and "Continue", is not a clear step button: nothing is pressed).
   function nextButton() {
     if (isWorkday()) {
       const b = document.querySelector("[data-automation-id='pageFooterNextButton']");
-      return b && isVisible(b) && !b.disabled ? b : null;
+      if (b && isVisible(b) && !b.disabled) return b;  // else: a Workday page without its usual footer, found below
     }
     if (NO_AUTO_NEXT.test(location.hostname)) return null;
-    // inside web components too (SmartRecruiters' Next is a <button> in spl-button's shadow root, 2026-10-13)
-    const found = deepAll("button, [role='button'], input[type='button']").filter((b) => isVisible(b) && !b.disabled &&
-      b.getAttribute("aria-disabled") !== "true" && !b.closest("#tailor-panel-host") && NEXT_TEXT.test(stepWords(b)) &&
-      !NEVER_PRESS.test(stepWords(b)));
-    return found.length && new Set(found.map((b) => stepWords(b).toLowerCase())).size === 1 ? found[found.length - 1] : null;
+    // inside web components too (SmartRecruiters' Next is a <button> in spl-button's shadow root, 2026-10-13); also a
+    // form's own submit-type step button and a link drawn as a button ("Next >", 2026-12-07: any site)
+    const found = deepAll("button, [role='button'], input, a[href], a[role='link']")
+      .filter((b) => (b.tagName !== "INPUT" || b.type === "button" || b.type === "submit") && isVisible(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" &&
+        !b.closest("#tailor-panel-host, nav, header, [role='navigation'], [class*='pagination'], [aria-label*='pagination' i]") &&
+        NEXT_TEXT.test(stepWords(b)) && !NEVER_PRESS.test(stepWords(b)) && !FINAL_TEXT.test(stepWords(b)));
+    if (!found.length) return null;
+    // two different step buttons ("Next" and "Continue"): the one in the form that holds the fields, then the lowest on
+    // the page (the step's footer), real buttons before links
+    const fieldsForm = (() => {
+      const counts = new Map();
+      for (const el of deepAll("input, select, textarea")) { const f = el.form || el.closest("form"); if (f) counts.set(f, (counts.get(f) || 0) + 1); }
+      return [...counts.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0])[0] || null;
+    })();
+    const score = (b) => (fieldsForm && (b.form === fieldsForm || fieldsForm.contains(b)) ? 2e6 : 0) +
+      (b.tagName === "A" ? 0 : 1e6) + Math.min(b.getBoundingClientRect().top + window.scrollY, 999999);
+    return found.sort((a, b) => score(b) - score(a))[0];
   }
   // The Review step (or the last page): Workday's progress bar says Review; elsewhere the current step or a heading
   // says Review, or the page offers Submit and no step button.
@@ -1784,7 +1810,8 @@
   function assertNextButton(btn) {
     if (!btn || !isStepControl(btn) || btn.closest("#tailor-panel-host"))
       throw new Error("not the step's Next button");
-    if (isWorkday() && btn.getAttribute("data-automation-id") !== "pageFooterNextButton") throw new Error("not Workday's step button");
+    if (isWorkday() && btn.getAttribute("data-automation-id") !== "pageFooterNextButton" &&
+        document.querySelector("[data-automation-id='pageFooterNextButton']")) throw new Error("not Workday's step button");
     const text = stepWords(btn);
     if (!NEXT_TEXT.test(text) || NEVER_PRESS.test(text) || FINAL_TEXT.test(text)) throw new Error("refusing to press '" + text + "'");
     if (onReviewStep()) throw new Error("this is the Review step: you check it and submit");
@@ -2236,14 +2263,22 @@
     const mine = ++waiting;
     const startStep = activeStepName(), startUrl = location.href;
     const els = result.requiredEls || [];
+    let snap = formSnapshot(), quietSince = Date.now();
     for (let i = 0; i < 900; i++) {  // up to 30 minutes
       await sleep(2000);
       if (mine !== waiting) return;
       if (running || paused) continue;
-      const box = panel && panel.root.getElementById("autonext");
-      if (!box || !box.checked) return;
       // the person moved on themselves: the new step is filled by maybeNewStep
       if (location.href !== startUrl || activeStepName() !== startStep) return;
+      const now = formSnapshot();
+      if (now !== snap) { snap = now; quietSince = Date.now(); }
+      // Tailor's reading of "blank" can be wrong (Workday's picked lists looked empty, 2026-12-03): once the page has
+      // been quiet for 45 s, Next is pressed anyway and the site itself says what is missing
+      if (Date.now() - quietSince >= 45000) {
+        setStatus("Going on: the site checks the answers itself and shows anything still missing.");
+        await maybeGoNext({ ...result, requiredNeeds: 0, requiredEls: [], review: [] });
+        return;
+      }
       if (!els.every(answered) || emptyRequired().length) continue;
       await sleep(2500);  // a moment more: the person may still be typing
       if (mine !== waiting || !els.every(answered) || emptyRequired().length) continue;
@@ -2253,10 +2288,20 @@
     }
   }
 
+  // what the form holds now: any typing, pick or tick changes it
+  function formSnapshot() {
+    let h = 0;
+    const s = deepAll("input, select, textarea").filter((el) => !el.closest("#tailor-panel-host"))
+      .map((el) => (el.type === "checkbox" || el.type === "radio" ? (el.checked ? "1" : "0") : (el.value || "")) +
+        (el.getAttribute("data-uxi-widget-type") === "selectinput" ? "#" + tagsOf(el).length : "")).join("|");
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return String(h);
+  }
+
   async function maybeGoNext(result) {
     const p = panel;
-    const box = p && p.root.getElementById("autonext");
-    if (!box || !box.checked || !result || !result.ok || result.empty) return;
+    if (!p || !result || !result.ok) return;
+    if (result.empty) { maybeEmptyStep(true); return; }  // nothing to fill here: still on to the next step
     await untilResumed();
     const atEnd = onReviewStep();
     if (result.requiredNeeds && !atEnd) {  // a required question only the person can answer: the step waits for it
@@ -2274,28 +2319,35 @@
       // the person fixes it, then Tailor goes on by itself (2026-12-01: "make it hit the next page automatically")
       setStatus("The page shows an error on this step: fix it and Tailor goes on to the next step by itself.");
       const startUrl = location.href, startStep = activeStepName(), mine = ++waiting;
+      let snap = formSnapshot(), changedAt = 0;
       for (let i = 0; i < 300; i++) {  // up to 10 minutes
         await sleep(2000);
         if (mine !== waiting || location.href !== startUrl || activeStepName() !== startStep) return;
-        const b = panel && panel.root.getElementById("autonext");
-        if (!b || !b.checked) return;
-        if (!pageErrors() && !emptyRequired().length) { await sleep(1500); if (!pageErrors()) break; }
+        const now = formSnapshot();
+        if (now !== snap) { snap = now; changedAt = Date.now(); }
+        if (!pageErrors()) { await sleep(1500); if (!pageErrors()) break; }
+        // an error mark the site leaves up after the fix: the person changed something and stopped for 20 s, so try
+        if (changedAt && Date.now() - changedAt >= 20000) break;
         if (i === 299) return;
       }
     }
     const flow = (await chrome.storage.local.get("autoFlow").catch(() => ({}))).autoFlow || {};
     const steps = flow.host === location.hostname && Date.now() - (flow.at || 0) < FLOW_MS ? (flow.steps || 0) : 0;
-    if (autoNextCount >= 15 || steps >= 15) {
+    if (autoNextCount >= 40 || steps >= 40) {  // only a guard against a page that loops forever
       setStatus(p.status.textContent + " Stopped going on by itself after " + steps + " steps: click Next to carry on.");
       return;
     }
-    const btn = nextButton();
-    if (!btn) return;
+    let btn = nextButton();
+    for (let i = 0; !btn && i < 10; i++) { await sleep(1000); btn = nextButton(); }  // a footer that draws late
+    if (!btn) {
+      if (!onReviewStep()) setStatus(p.status.textContent + " Tailor found no Next button on this step: click it yourself and it carries on from the next one.");
+      return;
+    }
     cancelNext = false;
     const stopRow = p.root.getElementById("stoprow");
     stopRow.style.display = "flex";
     const done = p.status.textContent;
-    for (let s = 3; s > 0; s--) {
+    for (let s = result.revisit ? 8 : 3; s > 0; s--) {  // a step you came back to: longer, to press Stop
       setStatus(done + ` Going to the next step in ${s} s...`);
       await sleep(1000);
       if (cancelNext) { stopRow.style.display = "none"; setStatus(done + " Stayed on this step."); return; }
@@ -2468,6 +2520,12 @@
 
   function isEmptyNow(el) {
     if (!el || !el.isConnected) return true;
+    // A Workday list box keeps its typing box empty after a pick: the pick shows as a tag beside it (Guidehouse,
+    // 2026-12-03: Field of Study and School were picked, and Tailor waited on them forever instead of going on)
+    if (el.getAttribute && el.getAttribute("data-uxi-widget-type") === "selectinput") {
+      const ff = el.closest("[data-automation-id^='formField']");
+      return !(tagsOf(el).length || (ff && ff.querySelector("[data-automation-id='selectedItem'], [data-automation-id='promptOption']")));
+    }
     if (isListboxButton(el)) return /^(?:select(?: one)?|choose|--)?$/i.test(clean(el.textContent));
     if (isCombobox(el)) {
       const box = outlineBox(el);
@@ -2487,7 +2545,7 @@
   }
 
   function maybeNewStep() {
-    if (paused || !filledOnce || running || autoRuns >= 12 || !panel || !panel.root.getElementById("autostep").checked) return;
+    if (paused || !filledOnce || running || autoRuns >= 40 || !panel) return;
     // A new step replaces the form (Next): most of the old fields are gone. New fields on the same page (a follow-up
     // question, a site re-render) are not a step, and re-filling would overwrite what the person already edited.
     const now = formKeys();
@@ -2761,12 +2819,15 @@
     autoStarted = true;
     const s = await chrome.storage.local.get(["autoFill", "filledPages", "tailorPaused"]).catch(() => ({}));
     if (s.autoFill === false) return;
-    if (s.tailorPaused === true) { setStatus("Paused. Press Resume and Tailor fills this page."); return; }
+    if (s.tailorPaused === location.hostname) { setStatus("Paused. Press Resume and Tailor fills this page."); return; }
     // a page Tailor already filled (Chrome reloads tabs it put to sleep: DoorDash 2026-10-09 re-filled and re-tailored
     // after the person came back to it): not again on its own; the Fill button still works
     const at = (s.filledPages || {})[pageKey()];
     if (at && Date.now() - at < 12 * 3600 * 1000) {
       setStatus("Filled earlier. Your entries are kept; click Fill this page to fill it again.");
+      filledOnce = true; stepKeys = formKeys(); stepName = activeStepName();  // the next step is filled as usual
+      // and on to it (Stop keeps you here); never "ready for review" on a page it did not just fill
+      if (!onReviewStep() && nextButton()) maybeGoNext({ ok: true, filled: 0, requiredNeeds: 0, review: [], revisit: true });
       return;
     }
     setStatus("Filling this application from your profile...");
@@ -2794,17 +2855,15 @@
   // A step with nothing to fill (an information page whose only control is Continue), reached by Tailor's own Next
   // (2026-11-25): pressed on through like any other step, never on Review, never on a sign-in page.
   let emptyStepTried = "";
-  async function maybeEmptyStep() {
+  async function maybeEmptyStep(inApplication = false) {
     if (paused || running || window !== window.top || onSignInPage() || onReviewStep()) return;
     const flow = (await chrome.storage.local.get("autoFlow").catch(() => ({}))).autoFlow || {};
-    if (flow.host !== location.hostname || Date.now() - (flow.nextAt || 0) > 60000) return;
+    if (!inApplication && (flow.host !== location.hostname || Date.now() - (flow.at || 0) > FLOW_MS)) return;
     const here = location.href + "|" + activeStepName();
     if (emptyStepTried === here) return;
     emptyStepTried = here;
     await sleep(1500);  // the step's own fields may still be on their way
     if (running || collectFields().length || !nextButton()) { emptyStepTried = ""; return; }
-    const s = await chrome.storage.local.get("autoNext").catch(() => ({}));
-    if (s.autoNext === false) return;
     ensurePanel();
     setStatus("Nothing to fill on this step.");
     await maybeGoNext({ ok: true, filled: 0, requiredNeeds: 0, review: [] });

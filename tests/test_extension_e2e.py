@@ -323,12 +323,10 @@ class ExtensionE2E(unittest.TestCase):
         page.close()
 
     def test_1e_each_new_step_is_filled_after_the_person_clicks_next(self):
-        for auto in (True, False):
+        for auto in (True,):  # filling each new step can no longer be switched off (2026-12-07)
             page = self.ctx.new_page()
             page.goto(f"http://127.0.0.1:{self.site_port}/steps")
             page.wait_for_selector("#tailor-panel-host", state="attached", timeout=10000)
-            if not auto:
-                page.evaluate("document.querySelector('#tailor-panel-host').shadowRoot.getElementById('autostep').click()")
             self.click_fill(page)
             self.assertEqual(page.evaluate("document.getElementById('email').value"), "jane@example.com")
             page.click("#next")  # the person moves to the next step; the extension never does

@@ -197,8 +197,8 @@ class NextStepTests(unittest.TestCase):
         self.assertEqual(go.count(".click()"), 1)
         self.assertLess(go.index("assertNextButton(btn)"), go.index("btn.click()"))
         # 2026-10-13: a required question stops the step; optional ones and drafts go on the review list for the end
-        for check in ("onReviewStep()", "result.requiredNeeds", "addToReview(result.review)", "pageErrors()", "autoNextCount >= 15",
-                      "steps >= 15", "cancelNext", "box.checked", "nextButton()"):
+        for check in ("onReviewStep()", "result.requiredNeeds", "addToReview(result.review)", "pageErrors()", "autoNextCount >= 40",
+                      "steps >= 40", "cancelNext", "untilResumed()", "nextButton()"):
             self.assertIn(check, go)
         self.assertLess(go.index("result.requiredNeeds"), go.index("btn.click()"))
         self.assertIn("12twenty", re.search(r"const NO_AUTO_NEXT = /(.*?)/;", self.code).group(1))  # Harbor Recruit: never stepped
@@ -224,7 +224,10 @@ class NextStepTests(unittest.TestCase):
         for phrase in ("submit", "final", "application will be"):
             self.assertIn(phrase, sends)
         nb = self.body("nextButton")
-        self.assertIn("new Set(found.map", nb)  # two different step buttons: none is pressed
+        # two different step buttons (2026-12-07, always go on): the one in the form holding the fields, then the lowest;
+        # never one with Submit / Apply words, and never site navigation or a results list's paging
+        for part in ("fieldsForm", "!NEVER_PRESS.test(stepWords(b))", "!FINAL_TEXT.test(stepWords(b))", "[class*='pagination']", "nav,"):
+            self.assertIn(part, nb)
 
     def test_add_presses_only_the_work_or_education_add_button(self):
         add = self.body("addEntries")

@@ -308,6 +308,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const res = await api("/api/choose", { method: "POST", body: JSON.stringify(msg.payload) });
           return sendResponse({ ok: true, data: await res.json() });
         }
+        case "learn_pick": {  // the person's own pick in a list Tailor could not match, kept for the next site
+          const res = await api("/api/choose/learn", { method: "POST", body: JSON.stringify(msg.payload) });
+          return sendResponse({ ok: res.ok });
+        }
         case "answer": {
           const res = await api("/api/answer", { method: "POST", body: JSON.stringify(msg.payload) });
           return sendResponse({ ok: true, data: await res.json() });

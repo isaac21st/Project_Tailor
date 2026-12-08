@@ -287,8 +287,8 @@ class WorkdayExperienceE2E(unittest.TestCase):
         page = self.ctx.new_page()
         page.goto(f"http://{HOST}:{self.site_port}{path}")
         page.wait_for_selector("#tailor-panel-host", state="attached", timeout=10000)
-        page.evaluate("""on => { const r = document.querySelector('#tailor-panel-host').shadowRoot;
-                                 r.getElementById('autonext').checked = on; r.getElementById('fill').click(); }""", auto_next)
+        # going on to the next step is always on now (2026-12-07); auto_next only says what the test expects
+        page.evaluate("() => document.querySelector('#tailor-panel-host').shadowRoot.getElementById('fill').click()")
         # the first run adds the missing entries, then fills again: wait for the 4th job's dates
         page.wait_for_function("() => [...document.querySelectorAll('[id$=--jobTitle]')].length === 4 && "
                                "[...document.querySelectorAll('[id$=--jobTitle]')].every(e => e.value)", timeout=40000)

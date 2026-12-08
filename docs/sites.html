@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Applying on Each Site</title>
+<meta name="description" content="How to get through Workday, Greenhouse, Lever, Ashby and other application sites with Project Tailor: what you do, what Tailor fills, and where to watch out.">
+<style>
+  :root {
+    --bg: #fbfaf7; --surface: #ffffff; --ink: #1d1f23; --muted: #5d636e; --line: #e4e1da;
+    --accent: #2f5d50; --accent-ink: #ffffff; --soft: #eef4f1; --code: #f3f1ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141517; --surface: #1c1e21; --ink: #ecebe8; --muted: #a3a7ae; --line: #2e3136;
+      --accent: #7fbfa9; --accent-ink: #10201b; --soft: #1d2a26; --code: #23262a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 0 16px; }
+  header { padding: 40px 0 20px; }
+  .back { font-size: 14px; }
+  h1 { font-size: clamp(28px, 5vw, 40px); line-height: 1.15; margin: 10px 0 12px; letter-spacing: -0.02em; }
+  .lede { font-size: 18px; color: var(--muted); margin: 0; }
+  section { padding: 22px 0; border-top: 1px solid var(--line); }
+  h2 { font-size: 21px; margin: 0 0 10px; }
+  h3 { font-size: 17px; margin: 18px 0 6px; }
+  ol, ul { padding-left: 22px; } li { margin: 5px 0; }
+  code { background: var(--code); padding: 1px 6px; border-radius: 4px; font-size: 14px; }
+  .note { background: var(--soft); border-radius: 10px; padding: 12px 16px; margin: 12px 0; }
+  .who { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .card h3 { margin-top: 0; }
+  .card ul { margin: 0; }
+  a { color: var(--accent); }
+  nav.toc { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 15px; }
+  footer { padding: 26px 0 46px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="back" href="./">&larr; Project Tailor</a>
+    <h1>Applying on each site</h1>
+    <p class="lede">How to get through the common application sites with Tailor Assist: what you do, what it fills,
+      and what to check before you click Submit.</p>
+  </header>
+
+  <section>
+    <h2>Every site, the same steps</h2>
+    <ol>
+      <li><b>Save the job first.</b> Paste the posting link on the Desk, or click <b>Save posting to Desk</b> in the
+        extension on the posting. The Desk makes the tailored resume and cover letter for that job.</li>
+      <li><b>Open the application yourself.</b> Click the site's Apply button. If it asks you to sign in or make an
+        account, do that yourself. Tailor never signs in, makes accounts or solves "are you human" checks.</li>
+      <li><b>Let it fill.</b> Tailor Assist fills the page as soon as it sees a form. Easy fields go first, then the
+        tailored resume upload, then the cover letter, and the written questions last.</li>
+      <li><b>It goes to the next step by itself.</b> After filling a step, Tailor presses the form's own Next, Continue or
+        Save and Continue, on every site. If a required question needs you, it waits until you answer, then goes on.
+        Press <b>Stop: stay on this step</b> during the countdown to stay.</li>
+      <li><b>Check the panel.</b> The panel at the bottom right lists what it filled and what it left for you. Anything
+        sensitive (work permit, sponsorship, demographics) is only answered from answers you saved on the Desk.</li>
+      <li><b>Review and Submit.</b> Tailor stops before Submit, unless you turned on <b>Submit for me</b> in the
+        extension's Options. Then mark the job as applied on the Desk.</li>
+    </ol>
+    <div class="note">If the panel covers the site's Next or Submit button, shrink it with its <b>&#8211;</b> button.
+      Use <b>Pause</b> to stop it on a site you want to fill by hand, <b>Stop: stay on this step</b> to keep it from
+      moving on, and <b>Re-scan</b> or <b>Fill this page</b> to fill again after the page changes.</div>
+  </section>
+
+  <section>
+    <h2>Site by site</h2>
+    <nav class="toc">
+      <a href="#workday">Workday</a><a href="#greenhouse">Greenhouse</a><a href="#lever">Lever</a>
+      <a href="#ashby">Ashby</a><a href="#smartrecruiters">SmartRecruiters</a><a href="#workable">Workable</a>
+      <a href="#older">Oracle, Taleo, SuccessFactors, Avature</a><a href="#own">Company sites</a>
+    </nav>
+
+    <h3 id="workday">Workday</h3>
+    <ul>
+      <li>Each company has its own Workday account. Sign in or create it on that company's page yourself.</li>
+      <li>Choose <b>Apply Manually</b>.</li>
+      <li>Tailor fills each step and presses <b>Save and Continue</b> itself: contact details, one entry per job and
+        school with your dates, and role descriptions tailored to the posting.</li>
+      <li>Old entries saved in your Workday account are reused and updated with your profile, not added twice.</li>
+      <li>A date with only a year or a season is left for you to pick: Tailor never makes up a month.</li>
+      <li>The last steps (self-identification, terms) need your own check before you submit.</li>
+    </ul>
+
+    <h3 id="greenhouse">Greenhouse</h3>
+    <ul>
+      <li>One page, no account. Usually fully filled in a few seconds.</li>
+      <li>Some dropdowns load a moment after the page. If one is empty, wait a second and click <b>Re-scan</b> in the
+        panel.</li>
+      <li>Location boxes suggest places as you type. Check the one it picked.</li>
+    </ul>
+
+    <h3 id="lever">Lever</h3>
+    <ul>
+      <li>One page, no account.</li>
+      <li>"Current location" only takes a pick from its own suggestion list. Tailor types and picks; check the
+        place it chose.</li>
+      <li>A check-all-that-apply question (such as a long list of languages) is answered as one question.</li>
+    </ul>
+
+    <h3 id="ashby">Ashby</h3>
+    <ul>
+      <li>One page, no account. Yes / No questions are buttons, not boxes; Tailor clicks them from your saved
+        answers.</li>
+      <li>Each school and job is its own entry with month and year dropdowns. Tailor fills each entry with only its
+        own details.</li>
+    </ul>
+
+    <h3 id="smartrecruiters">SmartRecruiters</h3>
+    <ul>
+      <li>The newer "Easy apply" form hides its boxes inside web components; Tailor reaches them anyway.</li>
+      <li>City is picked from a list and may be written differently ("Springfield, IL, US"). Check it.</li>
+      <li>The Next button sits bottom right, where the panel opens. Move the panel if it is in the way.</li>
+    </ul>
+
+    <h3 id="workable">Workable</h3>
+    <ul>
+      <li>Workable may show an "are you human" check first. Do it yourself, then Tailor fills.</li>
+      <li>Schools and jobs are added with <b>+ Add</b> one at a time; Tailor opens each one, fills it and saves it.</li>
+      <li>Month / year boxes only take typed digits; Tailor types them. Check them after.</li>
+    </ul>
+
+    <h3 id="older">Oracle, Taleo, SuccessFactors and Avature</h3>
+    <ul>
+      <li>Usually need an account. Sign in yourself.</li>
+      <li>Jobs and schools are often added through an <b>Add</b> button that opens a small editor with its own Save.
+        Tailor adds each entry that way when the section has none of yours.</li>
+      <li>Older forms use plain buttons such as "Save and Continue". Tailor finds and presses them.</li>
+      <li>These sites vary the most. Look over every step before moving on.</li>
+      <li>iCIMS and Jobvite have not been tested yet. Expect to fill more by hand there.</li>
+    </ul>
+
+    <h3 id="own">A company's own site</h3>
+    <ul>
+      <li>Large companies often run their own site and want their own account (for example an Apple Account for
+        Apple jobs). Sign in yourself; Tailor fills what it recognizes after that.</li>
+      <li>Fields it does not recognize are left for you and listed in the panel.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>When something goes wrong</h2>
+    <ul>
+      <li><b>Nothing happens:</b> check that the server is running (<code>http://127.0.0.1:8765/desk</code> opens) and
+        that the token in the extension's Options matches <code>server_token.txt</code>.</li>
+      <li><b>A field is wrong:</b> fix it on the page, then fix it on the Desk under <b>My info</b> so it is right next
+        time.</li>
+      <li><b>The wrong resume was uploaded:</b> make sure the job is saved on the Desk before you open the form, so its
+        tailored resume is the one used.</li>
+      <li><b>A question has no saved answer:</b> it is left blank. Write it yourself, or save an answer on the Desk.</li>
+    </ul>
+  </section>
+
+  <footer>Project Tailor never signs in, makes accounts or solves "are you human" checks for you, and it submits only if
+    you turn on Submit for me.</footer>
+</div>
+</body>
+</html>

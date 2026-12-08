@@ -151,7 +151,7 @@ class WorkdaySelfIdE2E(unittest.TestCase):
         page.goto(f"http://{HOST}:{self.site_port}/en-US/careers/job/apply")
         page.wait_for_selector("#tailor-panel-host", state="attached", timeout=10000)
         page.evaluate("() => { const r = document.querySelector('#tailor-panel-host').shadowRoot;"
-                      " r.getElementById('autonext').checked = false; r.getElementById('fill').click(); }")
+                      " r.getElementById('fill').click(); }")
         page.wait_for_function("() => document.getElementById('nm').value && document.getElementById('vet').textContent !== 'Select One'"
                                " && document.getElementById('sp').textContent !== 'Select One'", timeout=30000)
         page.wait_for_timeout(1500)

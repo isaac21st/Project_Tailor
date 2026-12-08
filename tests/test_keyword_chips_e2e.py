@@ -118,7 +118,7 @@ class KeywordChipsE2E(unittest.TestCase):
         page.goto(f"http://{HOST}:{self.site_port}/jobs/7/apply")
         page.wait_for_selector("#tailor-panel-host", state="attached", timeout=10000)
         page.evaluate("() => { const r = document.querySelector('#tailor-panel-host').shadowRoot;"
-                      " r.getElementById('autonext').checked = false; r.getElementById('fill').click(); }")
+                      " r.getElementById('fill').click(); }")
         root = "document.querySelector('#tailor-panel-host').shadowRoot"
         page.wait_for_function(f"() => /ATS keyword match: \\d+% → \\d+%/.test({root}.getElementById('ats').textContent)", timeout=60000)
         chips = page.evaluate(f"() => [...{root}.getElementById('kwchips').querySelectorAll('button')].map(b => b.textContent)")

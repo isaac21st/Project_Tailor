@@ -356,7 +356,7 @@ class FromPageTests(unittest.TestCase):
         from tailor.server.app import AnswerRequest, TailorRequest
 
         r = TailorRequest.model_validate({"url": "x", "title": None, "page_text": "p", "instruction": "a" * 350})
-        self.assertEqual(len(TailorRequest.model_validate({"instruction": "a" * 2500}).instruction), 2000)
+        self.assertEqual(len(TailorRequest.model_validate({"instruction": "a" * 4500}).instruction), 4000)
         self.assertEqual((r.title, len(r.instruction)), ("", 350))
         a = AnswerRequest.model_validate({"question": "Why?", "max_chars": 10, "hint": None})
         self.assertEqual((a.max_chars, a.hint), (None, ""))

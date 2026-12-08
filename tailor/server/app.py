@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from ..config import Settings
 from ..fill.answers import NeedsApplicant, SensitiveQuestion, draft_answer, load_library, similar_answers
+from ..fill import list_picks
 from ..fill.forms import Action, FieldOption, FormField
 from ..fill.mapper import _TOGETHER as TOGETHER, entries_to_add, match_option, norm, plan_fields, plan_fields_with_notes
 from ..fill.profile import Profile
@@ -91,6 +92,12 @@ class ChooseRequest(BaseModel):
     value: str = Field(max_length=2000)
     key: str = Field(default="", max_length=60)  # the profile key it came from ("edu_end_month"), if any
     options: list[str] = Field(default_factory=list, max_length=1000)
+
+
+class LearnPick(BaseModel):
+    value: str = Field(max_length=300)
+    key: str = Field(default="", max_length=60)
+    label: str = Field(max_length=300)
 
 
 class CoverRequest(_FromPage):
@@ -599,6 +606,8 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
         if req.key == "city" and "," not in value and profile is not None and profile.state:
             value = f"{value}, {profile.state}"  # a city alone does not say which Springfield
         pick = match_option(value, opts, req.key)
+        if pick is None:  # what the person picked by hand for this answer on an earlier site
+            pick = list_picks.learned(settings.profile_dir, req.key, req.value, opts)
         if pick is None and req.key == "edu_field" and profile is not None:
             for e in profile.education:  # "Information Technology" not listed: try the resume's "Information, ..."
                 if e.form_field and norm(e.form_field) == norm(value):
@@ -607,6 +616,8 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
                             break
                 if pick:
                     break
+        if pick is None and req.key in list_picks.CLOSE_KEYS:  # "Business" for "Business Administration"
+            pick = list_picks.close_option(req.value, opts)
         if pick is None and req.key == "your consent rule":
             # a consent list whose words load only when it opens ("I acknowledge and agree", Anthropic's arbitration
             # agreement, 2026-10-30): the person's yes or no, in the list's own words
@@ -622,6 +633,12 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
             have = list(dict.fromkeys(o.label for o in have))
             pick = next((o for o in opts if o.label == (have[n] if n < len(have) else None)), None)
         return {"choice": pick.label if pick else None}
+
+    @app.post("/api/choose/learn", dependencies=[Depends(require_token)])
+    def choose_learn(req: LearnPick) -> dict:
+        """The person picked an option by hand where Tailor could not: kept for the next site with the same list."""
+        list_picks.remember(settings.profile_dir, req.key, req.value, req.label)
+        return {"ok": True}
 
     @app.post("/api/answer", response_model=AnswerResponse, dependencies=[Depends(require_token)])
     def answer(req: AnswerRequest) -> AnswerResponse:

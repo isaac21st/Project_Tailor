@@ -154,7 +154,7 @@ class NewPersonWorkdayE2E(unittest.TestCase):
         page = self.ctx.new_page()
         page.goto(f"http://{self.host}:{self.site_port}/en-US/careers/job/apply")
         page.wait_for_selector("#tailor-panel-host", state="attached", timeout=10000)
-        page.evaluate("() => { const r = document.querySelector('#tailor-panel-host').shadowRoot; r.getElementById('autonext').checked = false; r.getElementById('fill').click(); }")
+        page.evaluate("() => { const r = document.querySelector('#tailor-panel-host').shadowRoot; r.getElementById('fill').click(); }")
         page.wait_for_function("() => [...document.querySelectorAll('[id$=--jobTitle]')].length === 3 && "
                                "[...document.querySelectorAll('[id$=--jobTitle]')].every(e => e.value)", timeout=40000)
         page.wait_for_timeout(2500)

@@ -27,9 +27,11 @@ On a Greenhouse, Lever or Workday application page a small panel appears. Click 
 
 ## What it can and cannot do
 It can type into text fields, choose dropdown options, tick checkboxes and radios, and attach your resume PDF.
-It never clicks Submit or Apply; `tests/test_extension_static.py` and the end-to-end tests enforce this. If you turn
-on "Go to the next step for me", it presses a form's own Next / Continue button between steps and stops at the Review
-page (and never on school job boards, whose Continue sends your documents). It also fills custom dropdowns, Workday's
+It never clicks Submit or Apply unless you turn on Submit for me; `tests/test_extension_static.py` and the end-to-end
+tests enforce this. Going to the next step is built in and always on: on every site it presses the form's own Next /
+Continue / Save and Continue button after filling a step, waits while a required question needs you (or presses on
+after 45 quiet seconds so the site shows what is missing), and stops at the Review page (never on school job boards,
+whose Continue sends your documents). Pause stops it on one site; "Stop: stay on this step" keeps you on one step. It also fills custom dropdowns, Workday's
 multi-step forms and boxes inside web components (SmartRecruiters), and attaches the tailored resume and cover letter.
 
 ## Submit for me (optional, off by default)

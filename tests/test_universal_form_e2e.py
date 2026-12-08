@@ -199,7 +199,7 @@ class UniversalFormE2E(unittest.TestCase):
         page.goto(f"http://{HOST}:{self.site_port}/v2/apply")
         page.wait_for_selector("#tailor-panel-host", state="attached", timeout=10000)
         page.evaluate("() => { const r = document.querySelector('#tailor-panel-host').shadowRoot;"
-                      " r.getElementById('autonext').checked = false; r.getElementById('fill').click(); }")
+                      " r.getElementById('fill').click(); }")
         page.wait_for_function("() => document.querySelectorAll('#edu .entry').length === 3 && document.querySelectorAll('#work .entry').length === 4"
                                " && [...document.querySelectorAll('.entry input:not([type=checkbox])')].filter(x => !x.value).length <= 3", timeout=45000)
         page.wait_for_timeout(1000)

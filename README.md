@@ -4,6 +4,11 @@ A job-application assistant that runs on your own computer. It tailors a one-pag
 application forms in your own browser, finds roles that fit you, and helps you find people to ask for a referral.
 **It submits only if you turn that on:** by default you review every application and click Submit yourself.
 
+**Why I built it.** Applying for jobs takes hours: the same details typed into form after form, a resume reworked for
+every posting, and the same questions answered again and again. Done by hand, it crowds out everything else and wears
+you down. I built Project Tailor so the applications keep moving while I do other work, without burning myself out. It
+takes the repetitive part, and I keep the parts that need me.
+
 - **Tailor Desk** (`http://127.0.0.1:8765/desk`): save postings (PDFs, links, or straight from a job page), see their
   deadlines and requirements, and get a tailored resume and cover letter for each one.
 - **Find roles**: searches companies' public job boards (Greenhouse, Lever, Ashby, Workday, Google Careers, BCG and a

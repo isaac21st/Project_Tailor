@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Project Tailor</title>
-<meta name="description" content="A free job-application assistant that runs on your own computer: tailored resumes, form filling in your own browser, role search and referral help. You click Submit.">
+<meta name="description" content="A free job-application assistant that runs on your own computer: tailored resumes, form filling in your own browser, role search and referral help. You review each application.">
 <style>
   :root {
     --bg: #fbfaf7; --surface: #ffffff; --ink: #1d1f23; --muted: #5d636e; --line: #e4e1da;
@@ -50,13 +50,22 @@
     <h1>Project Tailor</h1>
     <p class="lede">A job-application assistant that runs on your own computer. It tailors a one-page resume to each
       posting, fills application forms in your own browser, finds roles that fit you, and keeps track of every job.
-      You review each application and click Submit yourself.</p>
+      By default you review each application and click Submit yourself.</p>
     <div class="btns">
       <a class="btn primary" href="https://github.com/isaac21st/Project_Tailor/releases/latest">Download the extension</a>
       <a class="btn" href="https://github.com/isaac21st/Project_Tailor">Get the code</a>
       <a class="btn" href="#setup">Set up</a>
+      <a class="btn" href="sites.html">Applying on each site</a>
     </div>
   </header>
+
+  <section>
+    <h2>Why I built it</h2>
+    <p>Applying for jobs takes hours: the same details typed into form after form, a resume reworked for every posting,
+      and the same questions answered again and again. Done by hand, it crowds out everything else and wears you down.
+      I built Project Tailor so the applications keep moving while I do other work, without burning myself out. It
+      takes the repetitive part, and I keep the parts that need me: reading each application and clicking Submit.</p>
+  </section>
 
   <section>
     <h2>What it does</h2>
@@ -69,7 +78,7 @@
       <div class="card"><h3>Job plans</h3><p>Sort jobs by role type, set instructions for a single job, and track
         deadlines, follow-ups and interviews.</p></div>
       <div class="card"><h3>Tailor Assist</h3><p>A Chrome extension that fills Greenhouse, Lever, Ashby, Workday and
-        other forms from your profile, steps through multi-page forms, and stops before Submit. Pause it or choose what
+        other forms from your profile, steps through multi-page forms, and stops before Submit unless you turn on Submit for me. Pause it or choose what
         it fills.</p></div>
       <div class="card"><h3>Find roles</h3><p>Searches companies' public job boards every morning and ranks what fits
         your resume, places and years of experience.</p></div>
@@ -105,11 +114,13 @@
         unzipped folder. Paste the token from <code>server_token.txt</code> into the extension's Options.</li>
       <li>Open <code>http://127.0.0.1:8765/desk</code> and start saving jobs.</li>
     </ol>
-    <p>The full guide, including Windows details and Workday tips, is in the
+    <p>Then read <a href="sites.html">Applying on each site</a> for Workday, Greenhouse, Lever and the rest.
+      The full guide, including Windows details, is in the
       <a href="https://github.com/isaac21st/Project_Tailor#readme">README</a>.</p>
   </section>
 
-  <footer>Project Tailor is free to use and change. It never signs in, makes accounts or submits for you.</footer>
+  <footer>Project Tailor is free to use and change. It never signs in or makes accounts for you, and it submits only if
+    you turn on Submit for me.</footer>
 </div>
 </body>
 </html>
