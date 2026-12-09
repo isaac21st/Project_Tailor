@@ -70,8 +70,10 @@ class NewPersonSetupTests(unittest.TestCase):
         self.assertEqual((p.experience[0].start.year, p.experience[0].start.month), (2024, 6))
         self.assertEqual((p.experience[2].start.month, p.experience[2].end.month), (1, 5))
         self.assertIsNone(p.experience[1].end.month)  # "Summer 2023": no month is made up
+        self.assertEqual((p.experience[1].start.year, p.experience[1].start.month), (2023, None))  # but it began in 2023
         self.assertEqual((p.education[0].degree, p.education[0].field, p.education[0].end.year), ("Bachelor of Science", "Public Health", 2024))
-        self.assertEqual(p.city, "")  # not "Riverton": My info is hers to fill
+        self.assertFalse(p.city)  # not "Riverton": My info is hers to fill
+        self.assertIsNone(p.phone_type)  # blank is no answer: never a dropdown's first option (2026-12-08)
 
 
 class DateTests(unittest.TestCase):
@@ -165,7 +167,7 @@ class NewPersonWorkdayE2E(unittest.TestCase):
                     v('roleDescription') || '']; })""")
         self.assertEqual([w[:7] for w in work], [
             ["Operations Analyst", "Lone Star Clinic", "06", "2024", "", "", True],
-            ["Data Intern", "City Health Department", "", "", "", "2023", False],  # "Summer 2023": the year, no made-up month
+            ["Data Intern", "City Health Department", "", "2023", "", "2023", False],  # "Summer 2023": the year, no made-up month
             ["Volunteer Coordinator Intern", "Austin Food Bank", "01", "2023", "05", "2023", False],
         ])
         self.assertIn("patient intake", work[0][7])  # her own bullets in the role description

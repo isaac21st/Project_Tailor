@@ -50,6 +50,19 @@ def main() -> int:
         entries = sum(len(s.entries) for s in r.sections)
         return f"{r.header.name}, {entries} entries"
 
+    def own_profile():
+        from tailor.fill.example_guard import example_left, example_message
+        from tailor.fill.profile import profile_from_resume
+        from tailor.resume.schema import Resume
+
+        resume = Resume.model_validate_json((settings.profile_dir / "base_resume.json").read_text(encoding="utf-8"))
+        over = settings.profile_dir / "profile_overrides.json"
+        extra = json.loads(over.read_text(encoding="utf-8")) if over.exists() else {}
+        profile = profile_from_resume(resume, overrides=extra.get("name_overrides"), extras=extra.get("extras"))
+        if (left := example_left(profile)):
+            raise RuntimeError(example_message(left))
+        return profile.full_name
+
     def optional_json(name):
         def run():
             path = settings.profile_dir / name
@@ -100,6 +113,7 @@ def main() -> int:
 
     check("Python version", python_version)
     check("Base resume", base_resume)
+    check("Your own profile (not the example person)", own_profile)
     check("Standing answers", optional_json("standing_answers.json"), required=False)
     check("Answer sheet", optional_json("answer_sheet.json"), required=False)
     check("Bundled fonts", fonts)

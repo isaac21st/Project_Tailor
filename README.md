@@ -41,8 +41,10 @@ left for you.
    ```
    (`bash scripts/setup_mac.sh` does these steps.)
 2. **Make your profile.** `~/project_tailor_data/venv/bin/python scripts/new_profile.py --resume my_resume.pdf` reads your
-   resume (PDF, Word or text) and copies the example person's preferences into your data folder. Without `--resume` it
-   copies the example resume too. Read the result once, then make the preferences yours:
+   resume (PDF, Word or text) into your data folder and starts your preferences empty (the example person's are kept
+   apart in `profile/examples` to read). Always give it your resume: without `--resume` it copies the made-up example
+   person, and Tailor refuses to fill forms until you replace them. Then add your address and form answers on the
+   Desk's **My info** tab, read the result once, and make the preferences yours:
    - `base_resume.json` is your resume, in the structure shown (sections EDUCATION, PROFESSIONAL EXPERIENCE,
      PROJECT EXPERIENCE, SKILLS; dates like `May 2026 - Present` or `Expected May 2027`; `**bold**` marks tools).
    - `profile_overrides.json`, `standing_answers.json` and `tailoring_rules.json` are your preferences: see

@@ -35,6 +35,22 @@ _AUTOCOMPLETE = {
 
 # (key, pattern) for fields outside education/experience sections. Specific rules come first.
 _GENERAL = [
+    # a plain question about the undergraduate degree, outside any education entry (Jump Associates' Jotform,
+    # 2026-12-08: "Undergraduate School Name", "Undergraduate Major(s)" were left to the person). Minors first, so
+    # "Undergraduate Minors, Concentrations, Certificates" is not taken for the major.
+    ("undergrad_minor", r"(?:undergrad\w*|bachelor\S*)\b.{0,40}\bminors?\b|\bminors?\b.{0,40}\b(?:undergrad|bachelor)"),
+    ("undergrad_school", r"(?:undergrad\w*|bachelor\S*)\b.{0,30}\b(?:school|university|college|institution)|"
+                         r"\b(?:school|university|college|institution)\b.{0,30}\b(?:undergrad|bachelor)"),
+    ("undergrad_field", r"(?:undergrad\w*|bachelor\S*)\b.{0,30}\b(?:majors?|field of study|area of study|discipline|"
+                        r"concentration)|\bmajors?\b.{0,30}\b(?:undergrad|bachelor)"),
+    # "Where are you currently based? Please tell us by listing your location: City, State, USA" (Jump, 2026-12-08:
+    # got "Ann Arbor" alone)
+    ("undergrad_degree", r"^\W*(?:undergrad\w*|bachelor(?:'?s| s)?)\s+(?:degree|diploma)\b(?!.{0,30}\b(?:school|university|college|"
+                         r"institution|majors?|minors?|gpa|grade|date|year|transcript))"),
+    ("based_in", r"where are you (?:currently )?(?:based|located|living)|where do you (?:currently )?(?:live|reside)|"
+                 r"where (?:are you|do you) (?:currently )?(?:based|live) (?:now|today)|"
+                 # one box for both: "Current location (City, State)", "What city and state do you live in?"
+                 r"\bcity,? (?:and |& |/ ?)?state\b(?![^?]{0,20}\b(?:zip|postal))|\bcurrent (?:location|city)\b"),
     # someone who referred the person: never filled from the profile (Cicero, 2026-10-13: "Who referred you to this
     # position? Enter their first and last name here." got the person's own last name)
     ("referrer", r"who referred you|referred by|\breferr(?:er|al)'?s? (?:name|first|last|email)|name of (?:your |the )?referr|"
@@ -160,6 +176,17 @@ _WRITING_PROMPT = re.compile(r"\b(?:describe|explain|tell us about|walk us throu
                              r"(?:sentences|words))\b", re.I)
 
 
+# keys whose value is free text from My info: never the answer to a Yes/No question that happens to mention them
+_TEXT_KEYS = {"city", "state", "postal_code", "country", "address", "address2", "based_in", "first_name", "last_name",
+              "full_name", "email", "phone", "undergrad_school", "undergrad_field", "undergrad_degree", "undergrad_minor"}
+
+
+def _yes_no_only(field: FormField) -> bool:
+    opts = [norm(getattr(o, "label", None) or (o.get("label") if isinstance(o, dict) else "") or "") for o in field.options or []]
+    opts = [o for o in opts if o and not re.match(r"^(?:select|choose|please select)\b", o)]
+    return bool(opts) and all(re.match(r"^(?:yes|no)\b", o) for o in opts)
+
+
 def resolve_key(field: FormField) -> str | None:
     if field.autocomplete in _AUTOCOMPLETE and field.section == "":
         return _AUTOCOMPLETE[field.autocomplete]
@@ -180,6 +207,10 @@ def resolve_key(field: FormField) -> str | None:
         if pat.search(label):
             if key == "address" and (part := _address_part(field)):
                 return part
+            if _yes_no_only(field) and key in _TEXT_KEYS:
+                # "Are you able to work from our Jersey City office?" is a Yes/No question, not the person's city
+                # (2026-12-08); a word like "City" or "State" inside it names a place, not a box to fill
+                return None
             return key
     # unlabeled inputs: fall back to the element's name/placeholder
     if not norm(field.label):
@@ -339,7 +370,17 @@ def value_for(key: str, profile: Profile, field: FormField, job: Experience | No
         return digits[-10:]
     if key == "city" and field.type == "combobox" and profile.city and profile.state:
         return f"{profile.city}, {profile.state}"  # a places search: "Springfield" alone finds many Springfields
+    under = next((e for e in profile.education if re.search(r"bachelor|\bb\.?[as]\b|\bbs\b|\bba\b", e.degree, re.I)), None)
+    if key == "based_in" and profile.city:
+        asks = f"{field.label} {field.context}".lower()
+        st = next((c for c, n in _US_STATES.items() if norm(n) == norm(profile.state or "") or c == (profile.state or "").upper()), None)
+        place = ", ".join(x for x in (profile.city, st or profile.state) if x)
+        return place + (", USA" if re.search(r"\busa\b|united states|\bcountry\b", asks) else "")
     simple = {
+        "undergrad_school": under.school if under else None,
+        "undergrad_field": under.field if under else None,
+        "undergrad_degree": under.degree if under else None,
+        "undergrad_minor": None,  # not on the resume: left blank, never guessed
         "first_name": profile.first_name, "preferred_name": profile.preferred_name or profile.first_name,
         "last_name": profile.last_name, "phone_type": profile.phone_type, "how_heard": profile.how_heard,
         "full_name": profile.full_name, "email": profile.email, "phone": profile.phone,
@@ -728,7 +769,10 @@ _BACKGROUND_OK = re.compile(r"(?:willing|consent|agree|able|authori[sz]e)\w*\b[^
                             r"(?:acknowledg|understand|contingent)\w*\b[^?]{0,250}background (?:check|screen|investigation)", re.I)
 _WORK_THERE = re.compile(r"relocat|work (?:on a daily basis |daily )?(?:in|at|from) the (?:work )?location|in[- ]person|"
                          r"work (?:in|at|from|out of) [^?]{0,40}\b(?:hubs?|offices?|locations?|campus)\b|"
-                         r"on[- ]?site|in (?:the|our|one of our|their|your|a) (?:designated |local )?offices?|commut", re.I)
+                         r"on[- ]?site|in (?:the|our|one of our|their|your|a) (?:designated |local )?offices?|commut|"
+                         # "Our offices are in San Mateo, California. Are you able to work from this amazing place?" (Jump)
+                         r"(?:able|willing|open) to work (?:from|in|at|out of) (?:this|that|the|our) (?:\w+ ){0,2}"
+                         r"(?:place|location|office|city|area|space)", re.I)
 
 
 # how forms shorten the person's cities ("NYC office", "SF Hub")
@@ -768,11 +812,9 @@ def _onsite_fact(field: FormField, standing: dict | None) -> str | None:
     if not standing or not _ONSITE.search(q) or re.search(r"relocat", field.label, re.I):
         return None
     if (m := _NAMED_CITY.search(field.label)):
-        from .profile import BAY_AREA
+        from .profile import metro_places
 
-        cities = [c.lower() for c in standing.get("relocation_ok_cities") or []]
-        city = m[1].lower()
-        if city not in cities and not ("san francisco" in cities and city in {b.lower() for b in BAY_AREA}):
+        if m[1].lower() not in metro_places(standing.get("relocation_ok_cities") or []):
             return None
     return "Yes" if int(standing.get("in_person_max_percent") or 0) >= 100 else None
 
@@ -798,7 +840,13 @@ def _location_fact(field: FormField, standing: dict | None, role_location: str) 
     cities = (standing or {}).get("relocation_ok_cities") or []
     if not cities or "?" not in field.label or not _WORK_THERE.search(field.label):
         return None
-    if not role_location and not any(c.lower() in _expand_places(field.label) for c in cities):
+    from .profile import metro_places
+
+    # San Mateo for San Francisco, Redmond for Seattle: a town in the metro of a city on the person's list (Jump,
+    # 2026-12-08: "Our offices are in San Mateo" got No)
+    near = metro_places(cities)
+    bay_named = any(re.search(rf"\b{re.escape(b)}\b", _expand_places(field.label)) for b in near)
+    if not role_location and not bay_named and not any(c.lower() in _expand_places(field.label) for c in cities):
         return None
     # how much in person: up to the person's limit (80%, i.e. 4 days a week, 2026-10-03); more comes to them
     limit = int((standing or {}).get("in_person_max_percent") or 100)
@@ -810,11 +858,10 @@ def _location_fact(field: FormField, standing: dict | None, role_location: str) 
         return None
     # the question names the places itself ("Are you able to work from Figma's NYC or SF Hub?")
     named = _expand_places(field.label)
-    if any(c.lower() in named for c in cities):
+    if any(c.lower() in named for c in cities) or bay_named:
         return "Yes"
     loc = role_location.lower()
-    from .profile import BAY_AREA
-    bay = "san francisco" in {c.lower() for c in cities} and any(b.lower() in loc for b in BAY_AREA)
+    bay = any(re.search(rf"\b{re.escape(b)}\b", loc) for b in near)
     if any(c.lower() in loc for c in cities) or bay or re.search(r"\bremote\b", loc):
         return "Yes"
     return None
@@ -920,8 +967,11 @@ def _standing_answer(field: FormField, category: str, standing: dict | None, us_
     return None
 
 
-_HAS_BACHELORS = re.compile(r"(?:have you|did you) (?:graduated?|complete[d]?|earn(?:ed)?|obtain(?:ed)?)[^?]{0,30}"
-                            r"bachelor|(?:do you have|do you hold|hold) an? bachelor", re.I)
+# "Undergraduate" counts as bachelor's: "Have you completed your undergraduate degree?" got a guessed No (2026-12-08).
+# A finished bachelor's also answers "Will you have completed your bachelor's by June 2027?".
+_HAS_BACHELORS = re.compile(r"(?:have you|did you|will you have) (?:graduated?|complete[d]?|earn(?:ed)?|obtain(?:ed)?|"
+                            r"receive[d]?|finish(?:ed)?)[^?]{0,30}(?:bachelor|undergrad)|(?:do you (?:currently )?have|"
+                            r"do you hold|hold) (?:an? |your )?(?:bachelor|undergrad)", re.I)
 
 
 _WORKED_HERE = re.compile(r"(?:have you|did you) (?:(?:ever|previously) )*(?:worked|been (?:previously )?employed)[^?]{0,20}? (?:at|for|by) "

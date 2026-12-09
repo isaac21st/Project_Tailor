@@ -894,6 +894,7 @@
   async function chooseCombobox(entry, wanted, key = "") {
     const input = entry.els[0];
     assertSafe(input);
+    if (!clean(wanted)) throw new Error("no answer saved for this list: pick it yourself");
     if (input.getAttribute("data-uxi-widget-type") === "selectinput") return chooseWorkdayPrompt(input, wanted, key);
     if (!isCombobox(input)) throw new Error("not a dropdown");
     const control = comboControl(input);
@@ -1104,7 +1105,41 @@
       o.getAttribute("data-automation-id") !== "selectedItem" && !o.closest("[data-automation-id='selectedItemList']")) : [];
   }
 
+  // The box's own length limit, read from its counter (Jump Associates' Jotform, 2026-12-08: a "0/30" counter whose
+  // span says data-limit="30" type="Words"; the drafts ran 58-70 words). Elsewhere a counter right by the box that
+  // reads "0/30 words" or "0 / 500 characters". {words, chars}; null when the page states none.
+  function boxLimit(el) {
+    const out = { words: null, chars: null };
+    if (!el) return out;
+    const set = (n, unit) => { n = parseInt(n, 10); if (!(n > 0)) return; if (/word/i.test(unit || "")) out.words = n; else if (/char/i.test(unit || "")) out.chars = n; };
+    const jot = el.id && document.getElementById(el.id + "-limit");
+    if (jot && jot.getAttribute("data-limit")) { set(jot.getAttribute("data-limit"), jot.getAttribute("type") || ""); if (out.words || out.chars) return out; }
+    // a limit the box itself carries (data-max-words="150", data-word-limit, data-maxwords)
+    for (const a of ["data-max-words", "data-maxwords", "data-word-limit", "data-wordlimit", "data-max-word-count"]) {
+      if (el.getAttribute(a)) set(el.getAttribute(a), "words");
+    }
+    if (out.words) return out;
+    // a counter near the box, or one it names in aria-describedby: "0/30", "0 / 500 characters", "Words: 0/150",
+    // "0 of 150 words", "150 words remaining", "500 characters left"
+    const scope = el.closest("li, .form-line, [class*='field'], [class*='question']") || el.parentElement;
+    const described = (el.getAttribute("aria-describedby") || "").split(/\s+/).map((id) => id && document.getElementById(id)).filter(Boolean);
+    const near = [...described, ...(scope ? scope.querySelectorAll("span, div, p, small") : [])];
+    const typed = (el.value || "").trim();
+    for (const c of near) {
+      if (c.children.length || c.contains(el)) continue;
+      const t = clean(c.textContent);
+      let m = t.match(/^(?:(words?|char(?:acter)?s?)\s*:?\s*)?\d+\s*(?:\/|of)\s*(\d{1,5})\s*(words?|char(?:acter)?s?)?(?:\s*(?:max|maximum|limit))?$/i);
+      if (m) { set(m[2], m[1] || m[3] || c.getAttribute("type") || (/word/i.test(scope ? scope.textContent : "") ? "words" : "chars")); break; }
+      // a countdown is the whole limit only while the box is empty
+      m = !typed && t.match(/^(\d{1,5})\s*(words?|char(?:acter)?s?)\s*(?:remaining|left)$/i);
+      if (m) { set(m[1], m[2]); break; }
+    }
+    return out;
+  }
+
   async function chooseListbox(entry, wanted, key = "") {
+    // a blank answer is no answer: "" would match the list's first option (a new person's phone type became "Home")
+    if (!clean(wanted)) throw new Error("no answer saved for this list: pick it yourself");
     const btn = entry.els[0];
     const want = clean(wanted).toLowerCase();
     const cur = clean(btn.textContent).toLowerCase();
@@ -1584,8 +1619,9 @@
       const entry = f && registry.get(f.id);
       if (!entry) { note.textContent = "That question is no longer on the page. Re-scan and pick it again."; return; }
       const el = entry.els[0];
+      const lim = boxLimit(el);
       const r = await send({ type: "answer", payload: { question: f.label || f.context, page_text: pageText(), hint: f.context || "",
-        max_chars: f.maxlength, instruction: p.root.getElementById("chatin").value.trim(), current: el.value || "" } });
+        max_chars: lim.chars || f.maxlength, max_words: lim.words, instruction: p.root.getElementById("chatin").value.trim(), current: el.value || "" } });
       if (!r || !r.ok) { note.textContent = (r && r.error) || "The server did not answer."; return; }
       fillText(el, r.data.text);
       mark(entry, "tailor-draft", "Draft: read it, edit it, make it yours");
@@ -1755,6 +1791,9 @@
     (b.tagName === "INPUT" && (b.type === "button" || b.type === "submit"));
   // The step's own button: Workday's footer button, elsewhere the one visible button with Next-type words (two
   // different ones, "Next" and "Continue", is not a clear step button: nothing is pressed).
+  // a dropdown or menu button is never a step button, whatever it says ("Next" as a list's chosen answer, 2026-12-08)
+  const opensList = (b) => !!b.closest("[role='combobox'], [role='listbox'], [role='menu']") ||
+    ["listbox", "menu", "true", "dialog", "grid", "tree"].includes((b.getAttribute("aria-haspopup") || "").toLowerCase());
   function nextButton() {
     if (isWorkday()) {
       const b = document.querySelector("[data-automation-id='pageFooterNextButton'], [data-automation-id='bottom-navigation-next-button']");
@@ -1766,7 +1805,7 @@
     const found = deepAll("button, [role='button'], input, a[href], a[role='link']")
       .filter((b) => (b.tagName !== "INPUT" || b.type === "button" || b.type === "submit") && isVisible(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" &&
         !b.closest("#tailor-panel-host, nav, header, [role='navigation'], [class*='pagination'], [aria-label*='pagination' i]") &&
-        NEXT_TEXT.test(stepWords(b)) && !NEVER_PRESS.test(stepWords(b)) && !FINAL_TEXT.test(stepWords(b)));
+        !opensList(b) && NEXT_TEXT.test(stepWords(b)) && !NEVER_PRESS.test(stepWords(b)) && !FINAL_TEXT.test(stepWords(b)));
     if (!found.length) return null;
     // two different step buttons ("Next" and "Continue"): the one in the form that holds the fields, then the lowest on
     // the page (the step's footer), real buttons before links
@@ -1808,7 +1847,7 @@
   const FLOW_MS = 10 * 60 * 1000;  // a step loaded as a new page continues the flow on the same site for 10 minutes
 
   function assertNextButton(btn) {
-    if (!btn || !isStepControl(btn) || btn.closest("#tailor-panel-host"))
+    if (!btn || !isStepControl(btn) || btn.closest("#tailor-panel-host") || opensList(btn))
       throw new Error("not the step's Next button");
     if (isWorkday() && btn.getAttribute("data-automation-id") !== "pageFooterNextButton" &&
         document.querySelector("[data-automation-id='pageFooterNextButton']")) throw new Error("not Workday's step button");
@@ -2369,13 +2408,19 @@
     const stopRow = p.root.getElementById("stoprow");
     stopRow.style.display = "flex";
     const done = p.status.textContent;
+    // the person may click Next themselves during the countdown (2026-12-08): the page then moved on already, and a
+    // second press would skip the new step or wipe what was just filled on it
+    const stepSig = () => location.href + "|" + activeStepName() + "|" + [...formKeys()].sort().join(",");
+    const sigAtStart = stepSig();
     for (let s = result.revisit ? 8 : 3; s > 0; s--) {  // a step you came back to: longer, to press Stop
       setStatus(done + ` Going to the next step in ${s} s...`);
       await sleep(1000);
       if (cancelNext) { stopRow.style.display = "none"; setStatus(done + " Stayed on this step."); return; }
+      if (stepSig() !== sigAtStart || !btn.isConnected) { stopRow.style.display = "none"; setStatus("You moved on: filling the new step..."); return; }
       if (paused) { stopRow.style.display = "none"; await untilResumed(); s = 4; stopRow.style.display = "flex"; }  // counts again
     }
     stopRow.style.display = "none";
+    if (stepSig() !== sigAtStart) return;
     try { assertNextButton(btn); } catch (e) { setStatus(done + " " + e.message); return; }
     // the page's words too: two steps with no boxes at all (an information page, then Review) look alike otherwise
     const where = () => location.href + "|" + activeStepName() + "|" + [...formKeys()].sort().join(",") + "|" + pageText().slice(0, 3000);
@@ -2435,6 +2480,7 @@
     setStatus("Reading the form...");
     await pageSettled();
     const state = { seen: new Set(), filled: 0, drafted: 0, needs: [], done: [] };
+    const runKeys = formKeys(), runStep = activeStepName(), runUrl = location.href;
     try {
       // the person's order (2026-10-07): the plain facts first, then the tailored resume, then the cover letter, then
       // written answers. Tailoring runs meanwhile; only the resume upload and the letter wait for it.
@@ -2524,12 +2570,21 @@
             }
           } catch (e) { console.debug("[tailor] fix entries failed", e.message); setStatus("Could not fix entries: " + e.message); }
         }, 300);
-      } else if (lastResult) { const r = lastResult; lastResult = null; setTimeout(() => maybeGoNext(r), 400); }
+      } else if (lastResult && !movedSince(runKeys, runStep, runUrl)) { const r = lastResult; lastResult = null; setTimeout(() => maybeGoNext(r), 400); }
       p.fill.disabled = p.rescan.disabled = false;
       filledOnce = true;
       markFilled();
-      stepKeys = formKeys();
-      stepName = activeStepName();
+      if (movedSince(runKeys, runStep, runUrl)) {
+        // the person clicked Next while this step was being filled (2026-12-08): the page shows the next step already.
+        // Never press Next here (that would skip it); keep the filled step's keys so the new step is filled next.
+        lastResult = null;
+        stepKeys = runKeys;
+        stepName = runStep;
+        setTimeout(maybeNewStep, 400);
+      } else {
+        stepKeys = formKeys();
+        stepName = activeStepName();
+      }
     }
   }
 
@@ -2576,6 +2631,17 @@
     return keys;
   }
 
+  // the page left the step a fill started on: another step's name or address, or most of its boxes replaced
+  // (boxes added on the same step, Workday's new entries, are not a move)
+  function movedSince(keys, step, url) {
+    if (location.href !== url && location.pathname !== new URL(url).pathname) return true;
+    if (activeStepName() !== step) return true;
+    const now = formKeys();
+    let fresh = 0, gone = 0;
+    for (const k of now) if (!keys.has(k)) fresh++;
+    for (const k of keys) if (!now.has(k)) gone++;
+    return fresh >= 1 && gone >= Math.max(2, keys.size / 2);
+  }
   function maybeNewStep() {
     if (paused || !filledOnce || running || autoRuns >= 40 || !panel) return;
     // A new step replaces the form (Next): most of the old fields are gone. New fields on the same page (a follow-up
@@ -2769,8 +2835,10 @@
       }
       for (const [i, d] of drafts.entries()) {
         setStatus(`${state.filled + filled} filled. Drafting answer ${i + 1} of ${drafts.length}...`);
+        const lim = boxLimit(d.entry.els[0]);
         const r = await send({ type: "answer", payload: { question: d.info.label || d.info.context, page_text: pageText(),
-                                                          max_chars: d.info.maxlength, hint: d.info.context || "" } });
+                                                          max_chars: lim.chars || d.info.maxlength, max_words: lim.words,
+                                                          hint: d.info.context || "" } });
         if (r.ok) {
           fillText(d.entry.els[0], r.data.text);
           watchAnswer(d.entry.els[0], d.info.label || d.info.context);

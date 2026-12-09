@@ -28,7 +28,11 @@ SYSTEM = (
     "example from APPLICANT FACTS or the applicant's note, saying where it was and what they did; then how it carries "
     "into this role, tied to something this job actually involves, naming the company. When the note names something "
     "(a job, a skill) without saying what they did there, mention it plainly and do not invent what they did. "
-    "Never use em dashes or en dashes: use commas, periods or 'and' instead."
+    "Never use em dashes or en dashes: use commas, periods or 'and' instead. "
+    # Jump Associates, 2026-12-08: "Jump's focus on educational tools" (an innovation strategy firm) was made up
+    "Say nothing about the company or its work that the JOB text does not say; when it says little, tie the answer to "
+    "the role's own words. The form's examples (\"Think: ...\", \"e.g. ...\") show the kind of answer wanted: never "
+    "present them as something the applicant did."
 )
 
 
@@ -56,6 +60,10 @@ _YEARS_AFTER = re.compile(r"\s*[- ]?(?:year|yr|month)s?\b", re.I)
 # Questions about the applicant beyond the resume: only they know the answer, so nothing is drafted without their note
 BEYOND_RESUME = re.compile(
     r"nothing to do with (?:your|the) (?:resume|cv|job|work|career)|(?:not|isn['’]?t) (?:on|in) your (?:resume|cv)|"
+    # "What'd you leave off your resume?" (Jump Associates, 2026-12-08: drafts made things up, one from the form's own
+    # example "I fill notebooks with sketches")
+    r"(?:leave|left|leaving) (?:\w+ )?(?:off|out of) your (?:resume|cv)|(?:might|may|would|wouldn['’]?t|can['’]?t)(?: not)? "
+    r"(?:immediately )?see (?:\w+ )?(?:in|on) your (?:resume|cv)|"
     r"outside (?:of )?(?:work|your (?:resume|cv|job))|beyond your (?:resume|cv)|fun fact|\bhobb(?:y|ies)\b|"
     r"(?:in|with) your (?:free|spare) time|for fun\b|\bfavou?rite\b|\bsuper ?power\b|\bpet peeve|\blast book\b|"
     r"\bmost (?:memorable|embarrassing)\b|something (?:about you )?(?:we|that) (?:wouldn['’]?t|won['’]?t|can['’]?t|"
@@ -204,13 +212,29 @@ def length_hint(*texts: str) -> tuple[int | None, int | None, int | None]:
     if m := re.search(r"(\d|one|two|three|four|five|six)\s*(?:-|–|to|or)?\s*(\d|one|two|three|four|five|six)?\s+sentences?", t):
         top = m.group(2) or m.group(1)
         sentences = int(top) if top.isdigit() else _WORDS_NUM[top]
-    if m := re.search(r"(\d{2,4})\s*words", t):
-        words = int(m.group(1))
-    if m := re.search(r"(\d{2,5})\s*char", t):
-        chars = int(m.group(1))
+    # "100 words", "a 30-word limit", "Word limit: 150", "max. 250 words", "(150 word max)"
+    if m := (re.search(r"(\d{1,3}(?:,\d{3})?|\d{2,4})\s*[- ]?words?\b", t)
+             or re.search(r"\bword (?:limit|count|max(?:imum)?)\s*(?:is|of)?\s*[:=-]?\s*(\d{2,4})", t)):
+        words = int(m.group(1).replace(",", ""))
+    if m := (re.search(r"(\d{1,3},\d{3}|\d{2,5})\s*[- ]?char", t)
+             or re.search(r"\bchar(?:acter)?s? (?:limit|count|max(?:imum)?)\s*(?:is|of)?\s*[:=-]?\s*(\d{1,3},\d{3}|\d{2,5})", t)):
+        chars = int(m.group(1).replace(",", ""))
     if sentences is None and re.search(r"\bone (?:short )?paragraph|\bbrief(?:ly)?\b", t):
         sentences = 4
     return sentences, words, chars
+
+
+def _cut_words(text: str, limit: int) -> str:
+    """Whole sentences that fit in `limit` words; if even the first does not, its first words, ended with a period."""
+    out: list[str] = []
+    for sent in _sentences(text):
+        if len(" ".join(out + [sent]).split()) > limit:
+            break
+        out.append(sent)
+    if out:
+        return " ".join(out)
+    words = text.split()[:limit]
+    return " ".join(words).rstrip(",;:") + ("" if words and words[-1].endswith((".", "!", "?")) else ".")
 
 
 def _sentences(text: str) -> list[str]:
@@ -311,17 +335,20 @@ def job_excerpt(page_text: str | None, limit: int = 1800) -> str:
 
 def build_prompt(profile: Profile, question: str, excerpt: str = "", max_chars: int | None = None,
                  instruction: str = "", current: str = "", hint: str = "", examples: list[dict] | None = None,
-                 as_points: bool = True) -> str:
+                 as_points: bool = True, max_words: int | None = None) -> str:
     """`as_points`: the instruction is the person's chat note, shown one point per line; False for a writing guide
     (the cover letter's), which stays one block."""
     n_sent, n_words, n_chars = length_hint(question, hint, instruction)
+    if max_words:  # the box's own limit (Jotform's "0/30" counter): the firmest one there is
+        n_words = min(n_words, max_words) if n_words else max_words
     n_sent = n_sent or (None if n_words else DEFAULT_SENTENCES)
     parts = ([f"{n_sent} sentences or fewer"] if n_sent else []) + [f"at most {n_words or DEFAULT_WORDS} words"]
     cap = min(c for c in (max_chars, n_chars) if c) if (max_chars or n_chars) else None
     if cap:
         parts.append(f"at most {cap} characters")
     limit = "LIMIT: " + ", ".join(parts) + ".\n"
-    note = f"NOTE UNDER THE QUESTION: {hint}\n" if hint and hint not in question else ""
+    note = (f"NOTE UNDER THE QUESTION (the form's guidance; its examples are not the applicant's facts): {hint}\n"
+            if hint and hint not in question else "")
     past = ""
     if examples:
         past = ("THE APPLICANT'S OWN PAST ANSWERS TO SIMILAR QUESTIONS (reuse their wording and stories where they fit; "
@@ -344,7 +371,7 @@ def build_prompt(profile: Profile, question: str, excerpt: str = "", max_chars: 
 
 def draft_answer(client: LLMClient, profile: Profile, question: str, page_text: str | None = None,
                  max_chars: int | None = None, instruction: str = "", current: str = "", hint: str = "",
-                 examples: list[dict] | None = None) -> Draft:
+                 examples: list[dict] | None = None, max_words: int | None = None) -> Draft:
     """`instruction` is what the applicant typed in the chat ("3-4 sentences, lead with my research work"); `current` is
     the text already in the box, so the model revises it instead of starting over. Numbers the applicant typed count
     as theirs; numbers only in the old draft do not (a previous slip must not survive a rewrite)."""
@@ -356,9 +383,12 @@ def draft_answer(client: LLMClient, profile: Profile, question: str, page_text: 
     excerpt = job_excerpt(page_text)
     # numbers the applicant wrote in their own past answers are theirs too
     allowed = f"{profile.facts_text()}\n{excerpt}\n{question}\n{instruction}\n" + " ".join(e["text"] for e in examples or [])
-    prompt = build_prompt(profile, question, excerpt, max_chars, instruction, current, hint, examples)
+    prompt = build_prompt(profile, question, excerpt, max_chars, instruction, current, hint, examples, max_words=max_words)
     shared = f"{excerpt}\n{question}"
     n_sent, n_words, n_chars = length_hint(question, hint, instruction)
+    if max_words:
+        n_words = min(n_words, max_words) if n_words else max_words
+    hard_words = n_words  # a limit the form states is a wall, not a wish (Jump: 68 words in a 30-word box)
     n_sent = n_sent or (None if n_words else DEFAULT_SENTENCES)
     n_words = n_words or DEFAULT_WORDS
     cap = min(c for c in (max_chars, n_chars) if c) if (max_chars or n_chars) else None
@@ -376,7 +406,7 @@ def draft_answer(client: LLMClient, profile: Profile, question: str, page_text: 
             problems.append(f"The answer is {len(text)} characters; keep it under {cap}")
         if n_sent and len(_sentences(text)) > n_sent:
             problems.append(f"It has {len(_sentences(text))} sentences; use {n_sent} or fewer")
-        if len(text.split()) > n_words * 1.15:
+        if len(text.split()) > (n_words if hard_words else n_words * 1.15):
             problems.append(f"It has {len(text.split())} words; use at most {n_words}")
         if cliches := sorted({m.group(0).lower() for m in _CLICHES.finditer(text)}):
             problems.append(f"It sounds generated ({', '.join(cliches)}); say it plainly in the applicant's own words")
@@ -402,6 +432,9 @@ def draft_answer(client: LLMClient, profile: Profile, question: str, page_text: 
     if cap and len(text) > cap:
         warnings.append(f"shortened to fit {cap} characters")
         text = _cut_to(text, cap)
+    if hard_words and len(text.split()) > hard_words:
+        warnings.append(f"shortened to the form's limit of {hard_words} words")
+        text = _cut_words(text, hard_words)
     if cliches := sorted({m.group(0).lower() for m in _CLICHES.finditer(text)}):
         warnings.append(f"still has stock phrasing to reword: {', '.join(cliches)}")
     if left_out := missing_points(text, instruction):

@@ -184,6 +184,9 @@ def parse_dates(text: str) -> tuple[YearMonth | None, YearMonth | None, bool, bo
         return (dates[0] if dates else None), None, True, False
     if len(dates) >= 2:
         return dates[0], dates[1], False, False
+    # "Summer 2023" alone: it began and ended that year (Workday wants a start; 2026-12-08). The months stay unsaid.
+    if len(dates) == 1 and re.fullmatch(r"(?:spring|summer|fall|autumn|winter)\s+\d{4}", t, re.I):
+        return dates[0], dates[0], False, False
     return None, (dates[0] if dates else None), False, False
 
 
@@ -286,7 +289,9 @@ def profile_from_resume(resume: Resume, overrides: dict[str, str] | None = None,
         education.sort(key=rank)  # stable: unnamed schools keep the resume's order
     data = dict(first_name=first, last_name=last, email=email, phone=phone, linkedin_url=linkedin,
                 portfolio_url=portfolio, education=education, experience=experience, skills=skills)
-    data.update(extras or {})
+    # a blank My info answer is no answer (2026-12-08: a new person's empty "phone_type" went to a dropdown as "" and
+    # matched its first option, "Home"); it never replaces what the resume says either
+    data.update({k: v for k, v in (extras or {}).items() if v is not None and not (isinstance(v, str) and not v.strip())})
     return Profile(**data)
 
 
@@ -295,6 +300,37 @@ def profile_from_resume(resume: Resume, overrides: dict[str, str] | None = None,
 BAY_AREA = ["San Francisco", "South San Francisco", "Mountain View", "San Jose", "Sunnyvale", "Palo Alto", "San Bruno",
             "Menlo Park", "Redwood City", "Cupertino", "Santa Clara", "Oakland", "San Mateo", "Foster City",
             "Los Gatos", "Campbell", "Los Gatos", "Milpitas", "Fremont", "Hayward", "Berkeley", "Burlingame", "San Carlos"]
+# A city on the person's list covers its commuting area: an office in Redmond is a Seattle job, Jersey City a New York
+# one (2026-12-08: generalised from the Bay Area after Jump's San Mateo office got No).
+METROS = {
+    "san francisco": BAY_AREA,
+    "new york": ["New York", "Manhattan", "Brooklyn", "Queens", "Bronx", "Jersey City", "Hoboken", "Newark", "Stamford",
+                 "White Plains", "Long Island City"],
+    "seattle": ["Seattle", "Redmond", "Bellevue", "Kirkland", "Bothell", "Tacoma"],
+    "boston": ["Boston", "Cambridge", "Somerville", "Waltham", "Burlington", "Lexington", "Quincy"],
+    "los angeles": ["Los Angeles", "Santa Monica", "Culver City", "Burbank", "Glendale", "Pasadena", "Playa Vista",
+                    "El Segundo", "Venice", "Marina del Rey", "Beverly Hills", "Hollywood", "Long Beach"],
+    "washington": ["Washington", "Arlington", "Alexandria", "McLean", "Tysons", "Reston", "Herndon", "Bethesda",
+                   "Rockville", "Silver Spring", "Fairfax"],
+    "chicago": ["Chicago", "Evanston", "Oak Brook", "Schaumburg", "Deerfield", "Naperville"],
+    "austin": ["Austin", "Round Rock", "Cedar Park"],
+    "denver": ["Denver", "Boulder", "Broomfield", "Englewood", "Aurora", "Golden"],
+    "atlanta": ["Atlanta", "Alpharetta", "Marietta", "Sandy Springs"],
+    "dallas": ["Dallas", "Plano", "Irving", "Frisco", "Fort Worth", "Richardson"],
+    "philadelphia": ["Philadelphia", "King of Prussia", "Conshohocken", "Wayne"],
+    "detroit": ["Detroit", "Ann Arbor", "Dearborn", "Troy", "Southfield", "Novi"],
+}
+
+
+def metro_places(cities: list[str]) -> list[str]:
+    """Every place the person's cities cover: the cities themselves and their metros' towns, lower case."""
+    out: list[str] = []
+    for c in cities or []:
+        c = c.lower().strip()
+        out += [c] + [x.lower() for x in METROS.get(c, [])]
+    return list(dict.fromkeys(out))
+
+
 _PLACES = BAY_AREA + ["New York", "Chicago", "Seattle", "Boston", "Austin", "Los Angeles", "Washington", "Atlanta",
                       "Denver", "Dallas", "Houston", "Miami", "Philadelphia", "Remote"]
 

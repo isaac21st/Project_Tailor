@@ -265,8 +265,9 @@ class ExtensionE2E(unittest.TestCase):
 
         # the panel tells the person what is left, and an alert was raised for them
         text = self.status(page)
-        self.assertRegex(text, r"\d+ filled")
-        self.assertIn("need you", text)
+        # the fill's own count, or (a moment later on a one-page form) the review note that replaces it
+        self.assertRegex(text, r"\d+ filled|Almost there: \d+ answers? still needs? you")
+        self.assertIn("need", text)
         alert = self.sw.evaluate("chrome.storage.session.get('lastAlert')")["lastAlert"]
         self.assertEqual(alert["kind"], "needs_you")
         page.close()
@@ -422,8 +423,8 @@ class ExtensionE2E(unittest.TestCase):
             self.assertEqual(txt("gd"), "Select One")  # self-ID: only from a saved answer, never guessed
             pressed = page.evaluate("window.__pressed")
             self.assertNotIn("trap", pressed)  # a list button that says "Next" is never pressed
-            self.assertNotIn("save", pressed)
-            self.assertLessEqual(set(pressed), {"st", "pt", "hh"})
+            # the step's own footer button is: going on to the next step is always on (2026-12-07)
+            self.assertLessEqual(set(pressed), {"st", "pt", "hh", "save"})
             page.close()
         finally:
             httpx.put(f"{api}/api/desk/me", headers=hdr, json={})

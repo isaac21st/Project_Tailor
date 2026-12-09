@@ -161,7 +161,8 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(d.text, plain)
         self.assertIn("sounds generated", model.prompts[1])
         self.assertIn("4 sentences or fewer", model.prompts[0])
-        self.assertIn("NOTE UNDER THE QUESTION: Please share 3-4 sentences", model.prompts[0])
+        self.assertIn("NOTE UNDER THE QUESTION (the form's guidance; its examples are not the applicant's facts): "
+                      "Please share 3-4 sentences", model.prompts[0])
         stubborn = draft_answer(Scripted(generic), PROFILE, "Why do you want to join Figma?", hint="Please share 3-4 sentences")
         self.assertLessEqual(len(stubborn.text.split(". ")), 4)
         self.assertTrue(any("stock phrasing" in w for w in stubborn.warnings), stubborn.warnings)

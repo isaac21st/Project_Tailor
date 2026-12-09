@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field, model_validator
 from ..config import Settings
 from ..fill.answers import NeedsApplicant, SensitiveQuestion, draft_answer, load_library, similar_answers
 from ..fill import list_picks
+from ..fill.example_guard import example_left, example_message
 from ..fill.forms import Action, FieldOption, FormField
 from ..fill.mapper import _TOGETHER as TOGETHER, entries_to_add, match_option, norm, plan_fields, plan_fields_with_notes
 from ..fill.profile import Profile
@@ -117,6 +118,7 @@ class AnswerRequest(_FromPage):
     instruction: str = Field(default="", max_length=2000)  # what the person typed in the chat box
     current: str = Field(default="", max_length=6000)  # the text already in the answer box, to revise
     hint: str = Field(default="", max_length=600)  # the form's note under the question ("Please share 3-4 sentences")
+    max_words: int | None = Field(default=None, ge=1, le=5000)  # the box's own word limit (Jotform's "0/30" counter)
 
 
 class AnswerResponse(BaseModel):
@@ -550,6 +552,8 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
         role = found_role(req.url)
         page_place = (us_places(req.page_text) or us_places(link_place(req.url))) if role is None else ""
         plan_profile = profile_for(req.resume_id, req.page_text, req.title)
+        if (left := example_left(plan_profile)):  # the made-up example person must never go into a real form
+            raise HTTPException(status_code=409, detail=example_message(left))
         actions, notes = plan_fields_with_notes(req.fields, plan_profile, load_sheet(), url=req.url, standing=load_standing(),
                                                 us_role=role is not None or bool(page_place),
                                                 role_location=(role or {}).get("location", "") or page_place)
@@ -651,7 +655,8 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
         try:
             examples = similar_answers(load_library(settings.profile_dir / "answer_library.json"), req.question)
             draft = draft_answer(client, profile, req.question, req.page_text, req.max_chars,
-                                 instruction=req.instruction, current=req.current, hint=req.hint, examples=examples)
+                                 instruction=req.instruction, current=req.current, hint=req.hint, examples=examples,
+                                 max_words=req.max_words)
         except (SensitiveQuestion, NeedsApplicant) as e:
             raise HTTPException(status_code=422, detail=str(e))
         except Exception as e:  # model not running, out of memory, timeout...
