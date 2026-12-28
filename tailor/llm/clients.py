@@ -2,8 +2,8 @@
 
 Four adapters:
   * HttpChatClient - any OpenAI-compatible endpoint (Ollama, llama.cpp server, LM Studio)
-  * AnthropicClient - Claude through the Anthropic API, only when the person sets it up (their resume facts and the
-    postings then leave the Mac); the key comes from $ANTHROPIC_API_KEY or <data_dir>/anthropic_key.txt
+  * AnthropicClient - Claude through Anthropic's official library, only when the person sets it up (their resume
+    facts and the postings then leave the Mac); the key comes from <data_dir>/anthropic_key.txt or $ANTHROPIC_API_KEY
   * ShellClient    - a console command that reads the prompt on stdin and prints the reply
   * StubClient     - canned replies, for building and testing without a model
 """
@@ -70,26 +70,82 @@ class HttpChatClient:
 
 
 class AnthropicClient:
-    URL = "https://api.anthropic.com/v1/messages"
+    """Claude through Anthropic's official Python library (`anthropic`). Used only when the person turns it on.
 
-    def __init__(self, model: str = "claude-sonnet-5-5", api_key: str = "", timeout_s: float = 120.0):
-        if not api_key:
-            raise ValueError("The Claude API needs a key: set ANTHROPIC_API_KEY or put it in <data_dir>/anthropic_key.txt")
-        self.model, self.api_key, self.timeout_s = model, api_key, timeout_s
+    Credentials: `api_key` (from <data_dir>/anthropic_key.txt or $ANTHROPIC_API_KEY), else whatever the library finds
+    itself (an `ant auth login` sign-in). Identical requests are answered once per server run (tailoring builds two
+    versions of a resume and asks the same thing for both). Each call's token use goes to `usage_log`, so the cost
+    can be checked."""
+
+    def __init__(self, model: str = "claude-opus-5-5", api_key: str = "", timeout_s: float = 120.0,
+                 effort: str = "medium", usage_log=None, sdk=None):
+        if sdk is None:
+            import anthropic as sdk  # the official library; pip install anthropic
+        self.model, self.effort, self.usage_log = model, effort, usage_log
+        self._client = sdk.Anthropic(api_key=api_key, timeout=timeout_s) if api_key else sdk.Anthropic(timeout=timeout_s)
+        self._memo: dict[tuple, str] = {}
+
+    def _create(self, **kw):
+        try:  # a refusal is retried on another Claude model by Anthropic's server (server-side fallbacks)
+            return self._client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kw)
+        except TypeError:  # an older library without the parameter
+            return self._client.messages.create(**kw)
 
     def complete(self, prompt, *, system=None, json_mode=False, max_tokens=1024, temperature=0.2):
+        # temperature is not sent: current Claude models reject it. Thinking is on; it needs room besides the answer.
         content = prompt + ("\n\nReply with one JSON object only, no other text." if json_mode else "")
-        body = {"model": self.model, "max_tokens": max_tokens, "temperature": temperature,
-                "messages": [{"role": "user", "content": content}]}
+        key = (system or "", content)
+        if key in self._memo:
+            return self._memo[key]
+        kw = dict(model=self.model, max_tokens=max(max_tokens, 1024) + 8000, output_config={"effort": self.effort},
+                  messages=[{"role": "user", "content": content}])
         if system:
-            body["system"] = system
-        r = httpx.post(self.URL, json=body, timeout=self.timeout_s,
-                       headers={"x-api-key": self.api_key, "anthropic-version": "2023-06-01"})
-        r.raise_for_status()
-        text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text").strip()
+            kw["system"] = system
+        r = self._create(**kw)
+        self._log(r)
+        if r.stop_reason == "refusal":
+            raise RuntimeError("Claude declined this request")
+        text = "".join(b.text for b in r.content if b.type == "text").strip()
         if json_mode:  # a ```json fence around the object
             text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+        if r.stop_reason == "max_tokens":
+            raise RuntimeError("Claude ran out of room before finishing")
+        self._memo[key] = text
         return text
+
+    def _log(self, r) -> None:
+        if not self.usage_log:
+            return
+        import json, time
+        from pathlib import Path
+
+        u = getattr(r, "usage", None)
+        row = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "model": getattr(r, "model", self.model),
+               "in": getattr(u, "input_tokens", 0), "out": getattr(u, "output_tokens", 0)}
+        try:
+            with Path(self.usage_log).open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+        except OSError:
+            pass
+
+
+def claude_usage(usage_log) -> dict:
+    """Token use and a rough cost from the usage log, today and in all (Claude Opus 5.5: $4 in / $20 out per million)."""
+    import json, time
+    from pathlib import Path
+
+    today, out = time.strftime("%Y-%m-%d"), {"today": {"calls": 0, "usd": 0.0}, "total": {"calls": 0, "usd": 0.0}}
+    p = Path(usage_log)
+    for line in (p.read_text(encoding="utf-8").splitlines() if p.exists() else []):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        usd = row.get("in", 0) * 4e-6 + row.get("out", 0) * 20e-6
+        for k in ("total", "today") if row.get("t", "").startswith(today) else ("total",):
+            out[k]["calls"] += 1
+            out[k]["usd"] = round(out[k]["usd"] + usd, 4)
+    return out
 
 
 class ShellClient:
@@ -158,18 +214,29 @@ class StubClient:
         return "[stub reply]"
 
 
+def claude_key(data_dir) -> str:
+    """The person's Anthropic key: <data_dir>/anthropic_key.txt, else $ANTHROPIC_API_KEY ("" = let the library look)."""
+    import os
+    from pathlib import Path
+
+    f = Path(data_dir) / "anthropic_key.txt" if data_dir else None
+    if f and f.exists() and f.read_text(encoding="utf-8").strip():
+        return f.read_text(encoding="utf-8").strip()
+    return os.environ.get("ANTHROPIC_API_KEY", "")
+
+
+def claude_client(data_dir=None, model: str = "claude-opus-5-5", timeout_s: float = 180.0) -> "AnthropicClient":
+    from pathlib import Path
+
+    log = Path(data_dir) / "logs" / "claude_usage.jsonl" if data_dir else None
+    return AnthropicClient(model, claude_key(data_dir), timeout_s, usage_log=log)
+
+
 def make_client(m: ModelSettings, data_dir=None) -> LLMClient:
     if m.kind == "http":
         return HttpChatClient(m.base_url, m.model, m.timeout_s, m.think)
     if m.kind == "anthropic":
-        import os
-        from pathlib import Path
-
-        key = os.environ.get("ANTHROPIC_API_KEY", "")
-        key_file = Path(data_dir) / "anthropic_key.txt" if data_dir else None
-        if not key and key_file and key_file.exists():
-            key = key_file.read_text(encoding="utf-8").strip()
-        return AnthropicClient(m.model if m.model.startswith("claude") else "claude-sonnet-5-5", key, m.timeout_s)
+        return claude_client(data_dir, m.model if m.model.startswith("claude") else "claude-opus-5-5", m.timeout_s)
     if m.kind == "shell":
         return ShellClient(m.command, m.timeout_s)
     if m.kind == "stub":

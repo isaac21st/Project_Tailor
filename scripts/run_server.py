@@ -17,7 +17,7 @@ import uvicorn  # noqa: E402
 from tailor.config import ModelSettings, load_settings  # noqa: E402
 from tailor.fill.profile import profile_from_resume  # noqa: E402
 from tailor.llm import make_client  # noqa: E402
-from tailor.llm.clients import FallbackClient, HttpChatClient  # noqa: E402
+from tailor.llm.clients import FallbackClient, HttpChatClient, claude_client  # noqa: E402
 from tailor.resume.auto import default_resume  # noqa: E402
 from tailor.resume.render import render_resume  # noqa: E402
 from tailor.resume.schema import Resume  # noqa: E402
@@ -31,13 +31,18 @@ def main() -> int:
     ap.add_argument("--model", choices=["stub", "ollama", "claude"],
                     help="override the model from config.toml; claude = the Anthropic API (your resume facts and the "
                          "postings are sent to Anthropic; key in ANTHROPIC_API_KEY or <data_dir>/anthropic_key.txt)")
-    ap.add_argument("--claude-model", default="claude-sonnet-5-5", help="which Claude model --model claude uses")
+    ap.add_argument("--claude-model", default="claude-opus-5-5", help="which Claude model --model claude uses")
     ap.add_argument("--ollama-model", default="qwen3:8b",
                     help="which Ollama model --model ollama uses (default qwen3:8b; qwen3:4b-instruct or qwen3:1.7b need less disk and memory)")
     ap.add_argument("--wordings-url", default="",
                     help="OpenAI-compatible server of the fine-tuned keyword-wording model (scripts/finetune/serve.sh), "
                          "e.g. http://127.0.0.1:8090/v1; when it is not running, the regular model writes wordings")
     ap.add_argument("--wordings-model", default="default_model", help="model name that server answers to (mlx_lm.server: default_model)")
+    ap.add_argument("--rewriter", choices=["auto", "claude", "off"], default="auto",
+                    help="who re-words resume bullets in each posting's language (checked against your facts): claude = "
+                         "Claude through the Anthropic API (your resume and the posting are sent to Anthropic; costs a "
+                         "little per resume); auto = claude when <data_dir>/anthropic_key.txt exists; off = rules only")
+    ap.add_argument("--rewriter-model", default="claude-opus-5-5", help="which Claude model re-words bullets")
     ap.add_argument("--show-token", action="store_true", help="print the token (default: only its file location)")
     ap.add_argument("--resume-pdf", type=Path, help="the resume PDF the extension uploads (default: output/current_resume.pdf)")
     args = ap.parse_args()
@@ -92,7 +97,16 @@ def main() -> int:
     if args.wordings_url and settings.model.kind != "stub":
         wordings_client = FallbackClient(HttpChatClient(args.wordings_url, args.wordings_model, timeout_s=300), client)
         print(f"Keyword wordings: fine-tuned model at {args.wordings_url} (falls back to {settings.model.model})")
-    app = create_app(settings, client, profile, token, pdf, base_resume=resume, wordings_client=wordings_client)
+    rewrite_client = None
+    if args.rewriter == "claude" or (args.rewriter == "auto" and (settings.data_dir / "anthropic_key.txt").exists()):
+        try:
+            rewrite_client = claude_client(settings.data_dir, args.rewriter_model)
+            print(f"Resume re-wording: Claude ({args.rewriter_model}); every bullet is still checked against your facts. "
+                  f"Token use: {settings.data_dir / 'logs' / 'claude_usage.jsonl'}")
+        except Exception as e:  # the library is missing, no sign-in: rules only, as before
+            print(f"Resume re-wording by Claude is off ({type(e).__name__}: {e}); tailoring uses rules only.", file=sys.stderr)
+    app = create_app(settings, client, profile, token, pdf, base_resume=resume, wordings_client=wordings_client,
+                     rewrite_client=rewrite_client)
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
     return 0
 

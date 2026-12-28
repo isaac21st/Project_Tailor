@@ -1,4 +1,4 @@
-"""Hard tailoring: the local model re-words bullets in the posting's own language, one entry at a time.
+"""Hard tailoring: a model (Claude when the person turns it on) re-words bullets in the posting's own language, one entry at a time.
 
 It may only say the same thing in the posting's words. Every re-worded bullet is checked against the bullet it
 replaces, and kept only if it
@@ -189,34 +189,39 @@ def rewrite_resume(resume: Resume, job: CleanJob, client, *, title: str = "", in
     out = copy.deepcopy(resume)
     res = RewriteResult(out)
     quals = qualifications(job)
-    for s in out.sections:
-        if s.heading.upper().startswith("EDUCATION"):
+    jobs = [(e, role) for s in out.sections if not s.heading.upper().startswith("EDUCATION")
+            for e in s.entries if only is None or e.title in only for role in e.roles if role.bullets]
+
+    def ask(item):
+        e, role = item
+        try:
+            raw = client.complete(_prompt(e, role.bullets, quals, title, instruction), system=SYSTEM,
+                                  json_mode=True, max_tokens=1200, temperature=0.4)
+            return [b.get("text", "") if isinstance(b, dict) else b for b in json.loads(raw)["bullets"]], None
+        except Exception as ex:  # model down, bad JSON: keep this entry as it was
+            return None, f"{type(ex).__name__}"
+
+    # entries are asked at the same time (a remote model answers several at once; a local one queues them)
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=max(1, min(6, len(jobs)))) as pool:
+        answers = list(pool.map(ask, jobs))
+    for (e, role), (new, err) in zip(jobs, answers):
+        if err:
+            res.error = res.error or err
             continue
-        for e in s.entries:
-            if only is not None and e.title not in only:
-                continue
-            for role in e.roles:
-                if not role.bullets:
-                    continue
-                try:
-                    raw = client.complete(_prompt(e, role.bullets, quals, title, instruction), system=SYSTEM,
-                                          json_mode=True, max_tokens=1200, temperature=0.4)
-                    new = [b.get("text", "") if isinstance(b, dict) else b for b in json.loads(raw)["bullets"]]
-                except Exception as ex:  # model down, bad JSON: keep this entry as it was
-                    res.error = res.error or f"{type(ex).__name__}"
-                    continue
-                if not isinstance(new, list) or len(new) != len(role.bullets):
-                    res.kept.append(f"{e.title}: the model returned {len(new) if isinstance(new, list) else 'no'} "
-                                    f"bullets for {len(role.bullets)}; kept the old wording")
-                    continue
-                for i, (old, cand) in enumerate(zip(role.bullets, new)):
-                    cand = re.sub(r"\s+", " ", str(cand)).strip().lstrip("-• ").strip()
-                    if _plain(cand) == _plain(old):
-                        continue  # same words (maybe without the bold marks): keep the original
-                    why = check_bullet(old, cand, protect)
-                    if why:
-                        res.kept.append(f"{e.title}: kept '{_plain(old)[:70]}...' ({why})")
-                    else:
-                        role.bullets[i] = cand
-                        res.changed.append(f"{e.title}: '{_plain(old)}' -> '{_plain(cand)}'")
+        if not isinstance(new, list) or len(new) != len(role.bullets):
+            res.kept.append(f"{e.title}: the model returned {len(new) if isinstance(new, list) else 'no'} "
+                            f"bullets for {len(role.bullets)}; kept the old wording")
+            continue
+        for i, (old, cand) in enumerate(zip(role.bullets, new)):
+            cand = re.sub(r"\s+", " ", str(cand)).strip().lstrip("-• ").strip()
+            if _plain(cand) == _plain(old):
+                continue  # same words (maybe without the bold marks): keep the original
+            why = check_bullet(old, cand, protect)
+            if why:
+                res.kept.append(f"{e.title}: kept '{_plain(old)[:70]}...' ({why})")
+            else:
+                role.bullets[i] = cand
+                res.changed.append(f"{e.title}: '{_plain(old)}' -> '{_plain(cand)}'")
     return res

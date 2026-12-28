@@ -1856,6 +1856,60 @@
     if (onReviewStep()) throw new Error("this is the Review step: you check it and submit");
   }
 
+  // ---- a page still loading (2026-12-27): a blank step after Next is not an information page ----
+  // The words on the page when Next was pressed. A step with no boxes counts as a real (information) step only once it
+  // shows words that were not there before; until then it is still loading, however long the site takes, and Next is
+  // never pressed on it (a blank 15 s load was taken for an empty step and the next step was skipped).
+  let textAtPress = null, stepAtPress = "";
+  const pageWordSet = (t) => new Set((t || "").toLowerCase().match(/[a-z0-9']{3,}/g) || []);
+  function stillLoading() {
+    if (deepAll("[aria-busy='true'], [role='progressbar'], [class*='spinner' i], [class*='loading' i]").some((e) => isVisible(e) && !e.closest("#tailor-panel-host"))) return true;
+    if (textAtPress === null) return false;
+    if (activeStepName() && activeStepName() !== stepAtPress) return false;  // the site names a new step: it is here
+    if (onReviewStep()) return false;
+    const before = pageWordSet(textAtPress);
+    let fresh = 0;
+    for (const w of pageWordSet(pageText())) if (!before.has(w) && ++fresh >= 5) return false;
+    return true;
+  }
+
+  // ---- the trip log and a forward button read like Claude reads a page (2026-12-27) ----
+  // Every step reports what happened (filled, pressed Next, moved or not, why it stopped) to the local server, so the
+  // places Tailor stops on real sites are counted, not guessed. Button words and counts only: never an answer.
+  function trip(event, detail = "", extra = {}) {
+    send({ type: "trip", payload: { host: location.hostname, step: (activeStepName() || document.title || "").slice(0, 120),
+                                    event, detail: String(detail || "").slice(0, 300), ...extra } }).catch(() => {});
+  }
+  // the page's own buttons that could move a step on: real buttons only (never a link that leaves the site), outside
+  // Tailor's panel and the site's menus, never one that opens a list
+  function stepCandidates() {
+    return deepAll("button, [role='button'], input")
+      .filter((b) => (b.tagName !== "INPUT" || b.type === "button" || b.type === "submit") && isVisible(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true" &&
+        !b.closest("#tailor-panel-host, nav, header, footer[class*='site'], [role='navigation'], [role='dialog'][aria-label*='cookie' i], [class*='cookie']") &&
+        !opensList(b) && stepWords(b) && stepWords(b).length <= 60 && !NEVER_PRESS.test(stepWords(b)) && !FINAL_TEXT.test(stepWords(b)));
+  }
+  // No button has a usual name ("Proceed to questions", "Save & go to step 3", an arrow): the local model reads the
+  // buttons and the page's headings and picks one from that list; the server and this code both refuse anything that
+  // sends, signs in or goes back.
+  async function pickForwardButton() {
+    if (NO_AUTO_NEXT.test(location.hostname) || onReviewStep()) return null;
+    const cands = stepCandidates().slice(0, 30);
+    if (!cands.length) return null;
+    const headings = [...document.querySelectorAll("h1, h2, h3, legend")].filter(isVisible).map((h) => clean(h.textContent)).filter(Boolean).slice(0, 12);
+    const resp = await send({ type: "pick_button", payload: { buttons: cands.map(stepWords), headings, step: activeStepName() || "" } }).catch(() => null);
+    const i = resp && resp.ok && resp.data ? resp.data.index : null;
+    if (typeof i !== "number" || !cands[i]) return null;
+    trip("picked_button", stepWords(cands[i]));
+    return cands[i];
+  }
+  function assertPickedButton(btn) {
+    if (!btn || !btn.isConnected || !isStepControl(btn) || btn.closest("#tailor-panel-host") || opensList(btn))
+      throw new Error("not a step button");
+    const text = stepWords(btn);
+    if (NEVER_PRESS.test(text) || FINAL_TEXT.test(text)) throw new Error("refusing to press '" + text + "'");
+    if (onReviewStep()) throw new Error("this is the Review step: you check it and submit");
+  }
+
   // Workday starts My Experience with one work entry and one school. The server says how many the resume needs
   // ({experience: 3}); the group's own Add button is pressed that many times (at most 6), then the page is filled again.
   const groupHeading = (b) => { const g = b.closest("[role='group']"); const h = g && g.querySelector("h3, h4"); return h ? clean(h.textContent).toLowerCase() : ""; };
@@ -2381,15 +2435,17 @@
       // (2026-11-25, the person: "make project tailor navigate through next pages automatically"): it waits for the
       // answer, then goes on by itself; the person can still click Next themselves
       setStatus(p.status.textContent + " Answer the required question(s) under Needs you: Tailor goes on to the next step once they are answered.");
+      trip("waiting_for_you", (result.review || []).slice(0, 3).join(" | "), { needs: result.requiredNeeds });
       waitForAnswers(result);
       return;
     }
     await addToReview(result.review);  // optional questions and drafts: checked at the end, before Submit
-    if (atEnd) { await announceReview(result); return; }
+    if (atEnd) { trip("review", "", { needs: result.needs || 0 }); await announceReview(result); return; }
     // an error can flash while a date is typed or a box hides (Huron, 2026-10-28): look again before stopping
     if (pageErrors()) await sleep(1500);
     if (pageErrors()) {
       setStatus(errorStatus());
+      trip("errors", errorStatus());
       if (!(await waitForFix())) return;
     }
     const flow = (await chrome.storage.local.get("autoFlow").catch(() => ({}))).autoFlow || {};
@@ -2400,8 +2456,13 @@
     }
     let btn = nextButton();
     for (let i = 0; !btn && i < 10; i++) { await sleep(1000); btn = nextButton(); }  // a footer that draws late
+    let picked = false;
+    if (!btn && !onReviewStep()) { btn = await pickForwardButton(); picked = !!btn; }  // read the buttons, as Claude would
     if (!btn) {
-      if (!onReviewStep()) setStatus(p.status.textContent + " Tailor found no Next button on this step: click it yourself and it carries on from the next one.");
+      if (!onReviewStep()) {
+        setStatus(p.status.textContent + " Tailor found no Next button on this step: click it yourself and it carries on from the next one.");
+        trip("no_button", stepCandidates().map(stepWords).slice(0, 8).join(" | "));
+      }
       return;
     }
     cancelNext = false;
@@ -2421,33 +2482,65 @@
     }
     stopRow.style.display = "none";
     if (stepSig() !== sigAtStart) return;
-    try { assertNextButton(btn); } catch (e) { setStatus(done + " " + e.message); return; }
+    try { picked ? assertPickedButton(btn) : assertNextButton(btn); } catch (e) { setStatus(done + " " + e.message); trip("stopped", e.message); return; }
     // the page's words too: two steps with no boxes at all (an information page, then Review) look alike otherwise
     const where = () => location.href + "|" + activeStepName() + "|" + [...formKeys()].sort().join(",") + "|" + pageText().slice(0, 3000);
     const before = where();
     autoNextCount++;
     // a step that loads as a new page (not a single-page app) carries on there: same site, for a few minutes
     await chrome.storage.local.set({ autoFlow: { host: location.hostname, at: Date.now(), steps: steps + 1, nextAt: Date.now() } }).catch(() => {});
+    const pressedText = stepWords(btn);
     btn.click();  // the step's own Next button, checked right above: never Submit, never on Review
-    const pressedUrl = location.href, pressedStep = activeStepName();
-    for (let i = 0; i < 24; i++) {  // the new step is filled by maybeNewStep once its fields appear
+    trip("pressed", pressedText);
+    const pressedUrl = location.href, pressedStep = activeStepName(), runsAtPress = autoRuns;
+    const keysAtPress = formKeys(), markedAtPress = deepAll("[data-tailor]").length;
+    textAtPress = pageText(); stepAtPress = activeStepName();
+    // a real new step: another address or step name, other boxes, or the boxes Tailor marked are gone (a step that
+    // reuses the same box names). Page words alone (a "saved" note) never are, so a step is never filled twice.
+    const newStep = () => location.href !== pressedUrl || activeStepName() !== pressedStep ||
+      [...formKeys()].some((k) => !keysAtPress.has(k)) || [...keysAtPress].some((k) => !formKeys().has(k)) ||
+      (markedAtPress > 0 && deepAll("[data-tailor]").length === 0);
+    // patient, as a person is (2026-12-27): a slow site gets 40 s to show its next step, not 12
+    for (let i = 0; i < 80; i++) {
       await sleep(500);
+      if (i === 20) setStatus(done + " Waiting for the next page to load...");
       // the site said no: the same step, now with its error marks (2026-12-08, the Workday course: the banner changed
       // the page, was taken for a new step, and the flow stopped for good). Say what is missing, wait for the fix, go on.
       if (location.href === pressedUrl && activeStepName() === pressedStep && pageErrors()) {
         await sleep(1200);
         if (!pageErrors() || location.href !== pressedUrl || activeStepName() !== pressedStep) continue;
         setStatus(errorStatus());
+        trip("errors", errorStatus());
         if (await waitForFix()) return maybeGoNext({ ok: true, filled: 0, requiredNeeds: 0, review: [] });
         return;
       }
       if (where() !== before) {
+        trip("moved", pressedText);
         await sleep(900);
-        if (onReviewStep()) await announceReview();  // a Review page has nothing to fill: say so here
-        else await maybeEmptyStep();  // a step with nothing to fill (an information page): straight on
+        await pageSettled();
+        // wait for the new step to show itself: boxes, or new words; a blank or spinning page is still loading
+        for (let t = 0; t < 60 && !collectFields().length && stillLoading(); t++) {
+          if (t === 6) setStatus(done + " Waiting for the next page to load...");
+          await sleep(500);
+        }
+        if (onReviewStep()) { trip("review"); await announceReview(); return; }  // a Review page has nothing to fill
+        // the new step is filled now, by this loop: before, it waited for the page watcher to judge the change big
+        // enough, and a small step (one question, or the same box names again) was never filled (2026-12-27)
+        if (!running && autoRuns === runsAtPress && collectFields().length && newStep()) {
+          for (let t = 0; t < 6 && !running && autoRuns === runsAtPress; t++) await sleep(250);  // the watcher's turn first
+          if (!running && autoRuns === runsAtPress) {
+            stepKeys = formKeys(); stepName = activeStepName();
+            autoRuns++;
+            setStatus("New step found: filling it...");
+            run();
+          }
+          return;
+        }
+        if (!running && autoRuns === runsAtPress) await maybeEmptyStep();  // nothing to fill (an information page): on
         return;
       }
     }
+    trip("not_moved", pressedText);
     setStatus("The page did not move on: check its messages, fix them, then click Next yourself.");
   }
 
@@ -2517,6 +2610,7 @@
       if (state.drafted) parts.push(`${state.drafted} drafted (review)`);
       if (state.needs.length) parts.push(`${state.needs.length} need you`);
       setStatus(parts.join(" · ") + ".");
+      trip("filled", "", { filled: state.filled, needs: state.needs.length });
       // a question the page has since taken away (an end date hidden by "I currently work here", Huron 2026-10-28)
       // is not one to wait for
       const stillThere = (n) => { const el = n.entry && n.entry.els && n.entry.els[0]; return !!el && el.isConnected && (el.type === "file" || isVisible(el)); };
@@ -2964,6 +3058,8 @@
     emptyStepTried = here;
     await sleep(1500);  // the step's own fields may still be on their way
     if (running || collectFields().length || !nextButton()) { emptyStepTried = ""; return; }
+    // still loading (blank, or a spinner): not a step with nothing to fill; looked at again when the page changes
+    if (stillLoading()) { emptyStepTried = ""; setTimeout(() => maybeEmptyStep(inApplication), 2000); return; }
     ensurePanel();
     setStatus("Nothing to fill on this step.");
     await maybeGoNext({ ok: true, filled: 0, requiredNeeds: 0, review: [] });

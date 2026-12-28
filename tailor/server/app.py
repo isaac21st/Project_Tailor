@@ -30,6 +30,7 @@ from ..fill.answers import NeedsApplicant, SensitiveQuestion, draft_answer, load
 from ..fill import list_picks
 from ..fill.example_guard import example_left, example_message
 from ..fill.forms import Action, FieldOption, FormField
+from ..fill.navigate import pick_forward
 from ..fill.mapper import _TOGETHER as TOGETHER, entries_to_add, match_option, norm, plan_fields, plan_fields_with_notes
 from ..fill.profile import Profile
 from ..fill.sensitive import classify_text
@@ -121,6 +122,23 @@ class AnswerRequest(_FromPage):
     max_words: int | None = Field(default=None, ge=1, le=5000)  # the box's own word limit (Jotform's "0/30" counter)
 
 
+class PickButtonRequest(BaseModel):
+    buttons: list[str] = Field(max_length=40)
+    headings: list[str] = Field(default_factory=list, max_length=20)
+    step: str = Field(default="", max_length=120)
+
+
+class TripEvent(BaseModel):
+    """One thing that happened on one step of an application: what the trip log keeps (no answers, no personal text)."""
+    host: str = Field(max_length=120)
+    step: str = Field(default="", max_length=120)
+    event: Literal["filled", "pressed", "moved", "not_moved", "errors", "waiting_for_you", "no_button", "review",
+                   "stopped", "picked_button"]
+    detail: str = Field(default="", max_length=300)
+    filled: int = Field(default=0, ge=0, le=1000)
+    needs: int = Field(default=0, ge=0, le=1000)
+
+
 class AnswerResponse(BaseModel):
     text: str
     warnings: list[str]
@@ -191,8 +209,10 @@ TAILORING_VERSION = 2
 
 def create_app(settings: Settings, client: LLMClient, profile: Profile, token: str,
                resume_pdf: Path | None = None, base_resume: Resume | None = None,
-               wordings_client: LLMClient | None = None) -> FastAPI:
-    """`wordings_client`: a model just for AI keyword wordings (the fine-tuned one, scripts/finetune); default `client`."""
+               wordings_client: LLMClient | None = None, rewrite_client: LLMClient | None = None) -> FastAPI:
+    """`wordings_client`: a model just for AI keyword wordings (the fine-tuned one, scripts/finetune); default `client`.
+    `rewrite_client`: the model that re-words resume bullets in the posting's language (Claude, when the person turns
+    it on); every re-worded bullet still passes the fact checks (resume/rewrite.py). None = no free re-wording."""
     app = FastAPI(title="Tailor Assist", docs_url=None, redoc_url=None, openapi_url=None)
     sheet_path = settings.profile_dir / "answer_sheet.json"
     resume_pdf = resume_pdf or settings.output_dir / "current_resume.pdf"
@@ -668,6 +688,56 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
               f"{len(draft.warnings)} warning(s)", flush=True)  # the question, never the answer
         return AnswerResponse(text=draft.text, warnings=draft.warnings)
 
+    @app.post("/api/navigate/pick", dependencies=[Depends(require_token)])
+    def navigate_pick(req: PickButtonRequest) -> dict:
+        """The forward button on a step whose buttons have no usual name: picked from the page's own list (2026-12-27)."""
+        i = pick_forward(client, [b[:80] for b in req.buttons], [h[:120] for h in req.headings], req.step)
+        print(f"navigate: picked {req.buttons[i][:40]!r}" if i is not None else "navigate: no forward button", flush=True)
+        return {"index": i}
+
+    trip_path = settings.data_dir / "trips.jsonl"
+
+    @app.post("/api/trip", dependencies=[Depends(require_token)])
+    def trip(ev: TripEvent) -> dict:
+        """Where an application went, step by step: so the places Tailor stops on real sites can be found and fixed."""
+        row = ev.model_dump() | {"at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        with trip_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+        print(f"trip: {ev.host} | {ev.step[:40]} | {ev.event} {ev.detail[:80]}", flush=True)
+        return {"ok": True}
+
+    @app.get("/api/claude/usage", dependencies=[Depends(require_token)])
+    def claude_usage_view() -> dict:
+        """Whether Claude re-words resume bullets, and its token use and rough cost today and in all."""
+        from ..llm.clients import claude_usage
+
+        return {"rewriter": getattr(rewrite_client, "model", "") or "off",
+                **claude_usage(settings.data_dir / "logs" / "claude_usage.jsonl")}
+
+    @app.get("/api/trip/summary", dependencies=[Depends(require_token)])
+    def trip_summary(days: int = 14) -> dict:
+        """Per site: steps filled, Next presses that moved, and the last place it stopped."""
+        cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days * 86400))
+        sites: dict[str, dict] = {}
+        if trip_path.exists():
+            for line in trip_path.read_text(encoding="utf-8").splitlines():
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("at", "") < cutoff:
+                    continue
+                s = sites.setdefault(r["host"], {"filled": 0, "moved": 0, "stops": {}, "last": ""})
+                if r["event"] == "filled":
+                    s["filled"] += 1
+                elif r["event"] == "moved":
+                    s["moved"] += 1
+                elif r["event"] not in ("pressed", "picked_button"):
+                    key = r["event"] + (f": {r['detail'][:60]}" if r.get("detail") else "")
+                    s["stops"][key] = s["stops"].get(key, 0) + 1
+                s["last"] = f"{r['event']} {r.get('step', '')}".strip()
+        return {"sites": sites}
+
     tailor_lock = threading.Lock()  # one browser render at a time
     tailored: dict[str, TailorResponse] = {}
     tailored_dir = settings.output_dir / "tailored"
@@ -803,7 +873,8 @@ def create_app(settings: Settings, client: LLMClient, profile: Profile, token: s
             out = tailored_dir / "pending.pdf"
             try:
                 result = tailor_resume(base_resume, req.page_text, title=req.title, settings=settings, out_pdf=out,
-                                       instruction=req.instruction, track_id=req.track, plan_client=client)
+                                       instruction=req.instruction, track_id=req.track, plan_client=client,
+                                       client=rewrite_client)
             except Exception as e:  # a missing browser, a render problem: never block the fill
                 return TailorResponse(applied=False, summary=f"Not tailored: {type(e).__name__}")
             rep = result.report

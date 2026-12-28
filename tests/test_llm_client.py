@@ -35,43 +35,7 @@ class HttpChatClientTests(unittest.TestCase):
 
 
 
-class AnthropicClientTests(unittest.TestCase):
-    def test_request_shape_and_json_fence(self):
-        from unittest import mock
-
-        from tailor.llm.clients import AnthropicClient
-
-        seen = {}
-
-        class R:
-            def raise_for_status(self):
-                pass
-
-            def json(self):
-                return {"content": [{"type": "text", "text": '```json\n{"options": ["a"]}\n```'}]}
-
-        def post(url, json=None, timeout=None, headers=None):
-            seen.update(url=url, body=json, headers=headers)
-            return R()
-
-        with mock.patch("tailor.llm.clients.httpx.post", post):
-            out = AnthropicClient("claude-sonnet-5-5", "k-test").complete("Q", system="S", json_mode=True, max_tokens=50)
-        self.assertEqual(out, '{"options": ["a"]}')
-        self.assertEqual(seen["body"]["system"], "S")
-        self.assertEqual(seen["body"]["model"], "claude-sonnet-5-5")
-        self.assertEqual(seen["headers"]["x-api-key"], "k-test")
-
-    def test_no_key_is_a_clear_error(self):
-        from tailor.config import ModelSettings
-        from tailor.llm.clients import make_client
-        import os
-        import tempfile
-        from unittest import mock
-
-        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}), tempfile.TemporaryDirectory() as d:
-            with self.assertRaises(ValueError):
-                make_client(ModelSettings(kind="anthropic", model="claude-sonnet-5-5"), d)
-
+# the Claude client's tests: tests/test_claude_rewriter.py
 
 
 class FallbackClientTests(unittest.TestCase):

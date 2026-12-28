@@ -312,6 +312,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const res = await api("/api/choose/learn", { method: "POST", body: JSON.stringify(msg.payload) });
           return sendResponse({ ok: res.ok });
         }
+        case "pick_button": {  // which of a step's buttons goes forward, when none has a usual name (2026-12-27)
+          const res = await api("/api/navigate/pick", { method: "POST", body: JSON.stringify(msg.payload) });
+          return sendResponse({ ok: true, data: await res.json() });
+        }
+        case "trip": {  // one step of an application, for the trip log (no answers, no personal text)
+          await api("/api/trip", { method: "POST", body: JSON.stringify(msg.payload) }).catch(() => null);
+          return sendResponse({ ok: true });
+        }
         case "answer": {
           const res = await api("/api/answer", { method: "POST", body: JSON.stringify(msg.payload) });
           return sendResponse({ ok: true, data: await res.json() });

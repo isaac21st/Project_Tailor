@@ -8,3 +8,4 @@ httpx>=0.28
 pypdf>=6.19
 python-docx>=1.2
 openpyxl>=3.1
+anthropic>=0.75  # optional: Claude re-words resume bullets (scripts/run_server.py --rewriter)
